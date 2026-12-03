@@ -59,31 +59,57 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
-    """Reject oversized HTTP request payloads with 413 Payload Too Large."""
+class RequestSizeLimitMiddleware:
+    """Pure ASGI middleware rejecting oversized HTTP payloads with 413 Payload Too Large."""
 
     def __init__(self, app: Any, max_bytes: Optional[int] = None) -> None:
-        super().__init__(app)
+        self.app = app
         self.max_bytes = max_bytes or settings.MAX_REQUEST_SIZE_BYTES
 
-    async def dispatch(self, request: Request, call_next: Callable[[Request], Any]) -> Response:
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers") or [])
+        raw_cl = headers.get(b"content-length")
+        if raw_cl is not None:
             try:
-                if int(content_length) > self.max_bytes:
-                    return JSONResponse(
+                if int(raw_cl.decode("ascii")) > self.max_bytes:
+                    resp = JSONResponse(
                         status_code=413,
                         content={"detail": f"Request body exceeds maximum size of {self.max_bytes} bytes."},
                     )
+                    await resp(scope, receive, send)
+                    return
             except ValueError:
-                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-        body = await request.body()
-        if len(body) > self.max_bytes:
-            return JSONResponse(
+                resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                await resp(scope, receive, send)
+                return
+
+        received_bytes = 0
+
+        async def _limited_receive() -> dict[str, Any]:
+            nonlocal received_bytes
+            message = await receive()
+            if message.get("type") == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self.max_bytes:
+                    raise _PayloadTooLargeError()
+            return dict(message)
+
+        try:
+            await self.app(scope, _limited_receive, send)
+        except _PayloadTooLargeError:
+            resp = JSONResponse(
                 status_code=413,
                 content={"detail": f"Request body exceeds maximum size of {self.max_bytes} bytes."},
             )
-        return await call_next(request)
+            await resp(scope, receive, send)
+
+
+class _PayloadTooLargeError(Exception):
+    """Internal signal raised when streamed request body exceeds MAX_REQUEST_SIZE_BYTES."""
 
 
 class _InMemorySlidingWindowLimiter:

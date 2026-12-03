@@ -1,0 +1,131 @@
+import { test, expect } from "@playwright/test";
+
+const API_URL = process.env.E2E_API_URL || "http://localhost:8000";
+
+async function loginApi(
+  request: any,
+  email: string,
+  password: string,
+): Promise<string> {
+  const res = await request.post(`${API_URL}/api/auth/login`, {
+    data: { email, password },
+  });
+  expect(res.ok()).toBeTruthy();
+  const body = await res.json();
+  return body.access_token;
+}
+
+test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
+  test("Customer places an order and views full execution timeline", async ({
+    page,
+    request,
+  }) => {
+    const customerToken = await loginApi(
+      request,
+      "customer@orderflow.local",
+      "CustomerPassword123!",
+    );
+
+    await page.addInitScript((tok: string) => {
+      window.localStorage.setItem("orderflow_access_token", tok);
+    }, customerToken);
+
+    await page.goto("/#/create-order");
+    await expect(page.locator("form")).toBeVisible();
+
+    const submitBtn = page.locator('button[type="submit"]');
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
+
+    await expect(page.getByText(/DISPATCHED/i).first()).toBeVisible();
+    await expect(page.getByText(/TRK-/).first()).toBeVisible();
+
+    // Navigate via Order Details button or hash if shown and verify timeline stages
+    const detailsBtn = page.getByRole("button", { name: /Full Audit/i });
+    if ((await detailsBtn.count()) > 0) {
+      await detailsBtn.first().click();
+      await expect(page.getByText(/ValidationAgent/i).first()).toBeVisible();
+      await expect(page.getByText(/DispatchCoordinator/i).first()).toBeVisible();
+    }
+  });
+
+  test("Auditor reviews and approves a held high-risk order", async ({
+    page,
+    request,
+  }) => {
+    const adminToken = await loginApi(
+      request,
+      "admin@orderflow.local",
+      "AdminPassword123!",
+    );
+
+    const idemKey = `e2e-held-${Date.now()}`;
+    const createHeldRes = await request.post(`${API_URL}/api/orders/process`, {
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Idempotency-Key": idemKey,
+      },
+      data: {
+        customer_id: "CUST-003",
+        items: [{ sku: "MON-4K-27", quantity: 1 }],
+        shipping_address: {
+          street: "PO Box 9999",
+          city: "Key West",
+          state: "FL",
+          postal_code: "33040",
+          country: "USA",
+        },
+        payment_information: {
+          payment_method: "CREDIT_CARD",
+          payment_status: "AUTHORIZED",
+          transaction_token: "tok_e2e_fraud",
+          billing_address: {
+            street: "PO Box 111",
+            city: "Anchorage",
+            state: "AK",
+            postal_code: "99501",
+            country: "USA",
+          },
+        },
+        simulate_recent_failed_attempts: 2,
+      },
+    });
+    expect(createHeldRes.ok()).toBeTruthy();
+    const heldOrder = await createHeldRes.json();
+    expect(heldOrder.dispatch_status).toBe("HELD");
+
+    const auditorToken = await loginApi(
+      request,
+      "auditor@orderflow.local",
+      "AuditorPassword123!",
+    );
+    await page.addInitScript((tok: string) => {
+      window.localStorage.setItem("orderflow_access_token", tok);
+    }, auditorToken);
+
+    await page.goto("/#/fraud-review");
+    await expect(page.getByText(heldOrder.order_id).first()).toBeVisible();
+    await page.getByText(heldOrder.order_id).first().click();
+
+    const approveBtn = page.getByRole("button", {
+      name: /Approve & Resume Fulfillment/i,
+    });
+    await expect(approveBtn).toBeEnabled();
+    await approveBtn.click();
+
+    await expect(
+      page.getByText(/approved\. Resumed pipeline/i).first(),
+    ).toBeVisible();
+
+    const verifyRes = await request.get(
+      `${API_URL}/api/orders/${heldOrder.order_id}`,
+      {
+        headers: { Authorization: `Bearer ${auditorToken}` },
+      },
+    );
+    expect(verifyRes.ok()).toBeTruthy();
+    const finalOrder = await verifyRes.json();
+    expect(finalOrder.status).toBe("DISPATCHED");
+    expect(finalOrder.tracking_id).toMatch(/^TRK-/);
+  });
+});

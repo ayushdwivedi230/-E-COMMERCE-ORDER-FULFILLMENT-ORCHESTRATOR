@@ -239,3 +239,38 @@ def test_in_memory_rate_limiter_enforces_quota():
     assert allowed is False
     assert remaining == 0
     in_memory_rate_limiter.reset()
+
+
+def _run_coro_sync(coro):
+    """Drive an in-memory coroutine without opening a selector event loop socketpair."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+
+
+def test_request_size_limit_middleware_rejects_oversized_payload():
+    from backend.app.security.middleware import RequestSizeLimitMiddleware
+
+    called = False
+
+    async def dummy_app(scope, receive, send):
+        nonlocal called
+        called = True
+
+    middleware = RequestSizeLimitMiddleware(dummy_app, max_bytes=16)
+    sent_messages: list[dict] = []
+
+    async def fake_receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def fake_send(msg: dict):
+        sent_messages.append(msg)
+
+    scope = {"type": "http", "headers": [(b"content-length", b"100")]}
+    _run_coro_sync(middleware(scope, fake_receive, fake_send))
+
+    assert called is False
+    assert sent_messages[0]["type"] == "http.response.start"
+    assert sent_messages[0]["status"] == 413
