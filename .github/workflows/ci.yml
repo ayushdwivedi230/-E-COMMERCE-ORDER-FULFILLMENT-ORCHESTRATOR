@@ -90,7 +90,20 @@ jobs:
         run: alembic upgrade head
 
       - name: Run Pytest with Coverage (PostgreSQL + >= 80% threshold)
-        run: pytest backend/tests -v --cov=backend/app --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+        run: pytest backend/tests -v --junitxml=pytest-results.xml --cov=backend/app --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+
+      - name: Annotate Pytest Failures on Error
+        if: failure()
+        run: |
+          python -c "
+          import os, xml.etree.ElementTree as ET
+          if os.path.exists('pytest-results.xml'):
+              root = ET.parse('pytest-results.xml').getroot()
+              for tc in root.iter('testcase'):
+                  for err in list(tc.findall('failure')) + list(tc.findall('error')):
+                      msg = (err.text or err.attrib.get('message', '')).replace('\n', ' ')[:600]
+                      print(f'::error title={tc.attrib.get(\"classname\")}.{tc.attrib.get(\"name\")}::{msg}')
+          "
 
       - name: Generate Coverage Badge Metadata
         if: matrix.python-version == '3.12'
