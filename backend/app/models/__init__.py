@@ -1,8 +1,9 @@
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.customer import Customer
 from backend.app.models.fraud import FraudReview
+from backend.app.models.idempotency import IdempotencyRecord
 from backend.app.models.inventory import InventoryReservation
-from backend.app.models.order import Order, OrderHistory, OrderItem
+from backend.app.models.order import Order, OrderEvent, OrderHistory, OrderItem
 from backend.app.models.product import Product
 from backend.app.models.shipment import Shipment
 
@@ -11,9 +12,11 @@ __all__ = [
     "Product",
     "Order",
     "OrderItem",
+    "OrderEvent",
     "OrderHistory",
     "InventoryReservation",
     "FraudReview",
     "Shipment",
     "AgentLog",
+    "IdempotencyRecord",
 ]

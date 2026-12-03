@@ -2,7 +2,7 @@ import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.database import Base, utc_now
@@ -18,10 +18,11 @@ if TYPE_CHECKING:
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (Index("ix_orders_status_created_at", "status", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
     customer_id: Mapped[str] = mapped_column(String(50), ForeignKey("customers.id"), nullable=False, index=True)
-    status: Mapped[str] = mapped_column(String(30), default="PENDING", index=True)
+    status: Mapped[str] = mapped_column(String(30), default="RECEIVED", index=True)
     shipping_address: Mapped[str] = mapped_column(Text, nullable=False)
     billing_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     payment_method: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -34,8 +35,9 @@ class Order(Base):
     fraud_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
     hold_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tracking_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now)
-    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Relationships
     customer: Mapped["Customer"] = relationship("Customer", back_populates="orders")
@@ -52,6 +54,9 @@ class Order(Base):
     agent_logs: Mapped[List["AgentLog"]] = relationship(
         "AgentLog", back_populates="order", cascade="all, delete-orphan"
     )
+    events: Mapped[List["OrderEvent"]] = relationship(
+        "OrderEvent", back_populates="order", cascade="all, delete-orphan"
+    )
 
     @property
     def order_id(self) -> str:
@@ -64,6 +69,7 @@ class Order(Base):
 
 class OrderItem(Base):
     __tablename__ = "order_items"
+    __table_args__ = (CheckConstraint("quantity > 0", name="ck_order_items_quantity_positive"),)
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
     order_id: Mapped[str] = mapped_column(String(50), ForeignKey("orders.id"), nullable=False, index=True)
@@ -78,6 +84,22 @@ class OrderItem(Base):
     product: Mapped["Product"] = relationship("Product", back_populates="order_items")
 
 
+class OrderEvent(Base):
+    __tablename__ = "order_events"
+
+    id: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
+    order_id: Mapped[str] = mapped_column(
+        String(50), ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_status: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(100), nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+    order: Mapped["Order"] = relationship("Order", back_populates="events")
+
+
 class OrderHistory(Base):
     __tablename__ = "order_history"
 
@@ -89,6 +111,6 @@ class OrderHistory(Base):
     is_suspicious: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     failed_payment_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
     customer: Mapped["Customer"] = relationship("Customer", back_populates="order_history")

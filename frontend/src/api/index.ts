@@ -33,9 +33,16 @@ export async function fetchCustomerMemory(customerId: string): Promise<CustomerH
 }
 
 export async function processOrder(payload: any): Promise<OrderState> {
+  const idempotencyKey =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const res = await fetch(`${API_BASE}/orders/process`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey,
+    },
     body: JSON.stringify(payload),
   });
   if (!res.ok) {

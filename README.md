@@ -46,7 +46,21 @@ Customer Order ──> Validation ──> Inventory ──> Fraud Check ──�
 
 ---
 
-## 4. Failure Handling: Inventory Rollback on Fraud Hold
+## 4. Correctness Guarantees
+
+Every fulfillment claim is backed by PostgreSQL database constraints, transactional locking, and automated integrity tests under `backend/tests/integrity/`:
+
+- **No Overselling Under Concurrency:** `InventoryService.verify_and_reserve_stock()` aggregates duplicate SKUs, acquires row locks (`SELECT ... FOR UPDATE`) in deterministic sorted SKU order to prevent deadlocks, and performs conditional SQL updates (`UPDATE products SET stock_quantity = stock_quantity - :q WHERE id = :id AND stock_quantity >= :q`) enforced alongside database `CHECK (stock_quantity >= 0)` and `UNIQUE (order_id, sku)` constraints. Verified by the 50-thread parallel PostgreSQL race test in [backend/tests/integrity/test_concurrency_postgres.py](backend/tests/integrity/test_concurrency_postgres.py).
+- **Multi-SKU All-or-Nothing:** Reservations run inside a nested savepoint (`begin_nested`); if any SKU is short, zero units are deducted from any other SKU in the order (`test_multi_sku_atomicity.py`).
+- **Idempotent Release (No Double-Restore):** Stock release executes a guarded SQL transition `WHERE status = 'RESERVED'` $\rightarrow$ `'RELEASED'` inside the transaction; concurrent or repeated releases are no-ops (`test_double_release.py`).
+- **Explicit Order State Machine & Audit Trail:** `backend/app/services/order_state_machine.py` enforces valid transitions (`RECEIVED -> VALIDATED -> RESERVED -> FRAUD_CHECKED -> PRICED -> DISPATCHED`, plus `FAILED_VALIDATION`, `OUT_OF_STOCK`, `HELD`, `HELD_FOR_REVIEW`, `FAILED`, `CANCELLED`), rejects illegal transitions with `InvalidOrderTransitionError`, and records every transition in `order_events` (`test_order_state_machine.py`).
+- **API Retry Safety (`Idempotency-Key`):** `POST /api/orders` and `POST /api/orders/process` require an `Idempotency-Key` header, store the request SHA-256 hash and response in `idempotency_records`, replay identical retries without duplicate orders/reservations, and return `409 Conflict` on payload mismatch (`test_idempotency.py`).
+- **Exception Compensation & TTL Cleanup:** Unhandled errors after reservation atomically roll back, release holds, and mark the order `FAILED` (`test_fault_injection_compensation.py`). A background reaper (`InventoryService.release_expired_reservations`) reclaims holds stuck in `RESERVED` past `RESERVATION_TTL_MINUTES`.
+- **Database Scope:** PostgreSQL 16 is the primary runtime and CI database. SQLite is supported **only** for quick local unit tests and is **not concurrency-safe**.
+
+---
+
+## 5. Failure Handling: Inventory Rollback on Fraud Hold
 
 - **Trigger:** Customer `CUST-003` attempts a high-value purchase (`$890+`) with prior chargebacks and failed retries.
 - **Execution:** Validation passes and Inventory Agent executes `reserve_stock_atomic()`, creating `RESERVED` rows.

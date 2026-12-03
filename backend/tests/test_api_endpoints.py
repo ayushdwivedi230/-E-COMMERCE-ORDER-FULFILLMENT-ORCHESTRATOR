@@ -57,7 +57,12 @@ def test_process_order_happy_path(db_session):
         ),
         coupon_code="WELCOME10",
     )
-    final_state = process_order(request=request, background_tasks=bg_tasks, db=db_session)
+    final_state = process_order(
+        request=request,
+        background_tasks=bg_tasks,
+        idempotency_key="api-happy-path-001",
+        db=db_session,
+    )
     assert final_state.dispatch_status == "DISPATCHED"
     assert final_state.tracking_id.startswith("TRK-")
     assert float(final_state.final_amount) > 0
@@ -90,7 +95,12 @@ def test_process_order_fraud_escalation_held(db_session):
         ),
         simulate_recent_failed_attempts=2,
     )
-    final_state = process_order(request=request, background_tasks=bg_tasks, db=db_session)
+    final_state = process_order(
+        request=request,
+        background_tasks=bg_tasks,
+        idempotency_key="api-fraud-held-002",
+        db=db_session,
+    )
     assert final_state.dispatch_status == "HELD"
     assert final_state.fraud_status == "HIGH_RISK_HELD"
     assert final_state.fraud_score >= 70

@@ -12,6 +12,11 @@ pythonpath = ["."]
 testpaths = ["backend/tests"]
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"
+markers = [
+    "unit: fast isolated unit tests",
+    "integration: database and API integration tests",
+    "concurrency: parallel PostgreSQL concurrency tests",
+]
 
 [tool.coverage.run]
 source = ["backend/app"]

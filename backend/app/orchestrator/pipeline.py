@@ -21,6 +21,12 @@ from backend.app.services.catalog_service import (
 )
 from backend.app.services.customer_memory import CustomerMemoryService
 from backend.app.services.inventory_service import InventoryService
+from backend.app.services.order_state_machine import (
+    TERMINAL_ORDER_STATUSES,
+    OrderStatus,
+    record_initial_order_event,
+    transition_order_status,
+)
 from backend.app.services.run_logger import AppendOnlyRunLogger
 
 
@@ -56,10 +62,12 @@ class OrderFulfillmentOrchestrator:
         order_state: OrderState,
         db: Session,
         simulated_failed_attempts: int = 0,
+        idempotency_key: Optional[str] = None,
     ) -> OrderState:
         """
         Execute the complete multi-agent pipeline over the shared OrderState.
-        Includes top-level transaction safety and rollback on system exceptions.
+        Includes top-level transaction safety, explicit state transitions,
+        and compensation rollback on system exceptions.
         """
         try:
             # Step 0a: Guard against duplicate order submissions before validation/persistence
@@ -80,8 +88,8 @@ class OrderFulfillmentOrchestrator:
                 AppendOnlyRunLogger.log_order_run(order_state)
                 return order_state
 
-            # Step 0b: Persist Order & verified OrderItems only after catalog & validation invariants pass
-            db_order = self._initialize_order_record(order_state, db)
+            # Step 0b: Persist Order (RECEIVED -> VALIDATED) & verified OrderItems
+            db_order = self._initialize_order_record(order_state, db, idempotency_key=idempotency_key)
             if db_order is None:
                 self.notification_agent.process_notification(order_state)
                 AppendOnlyRunLogger.log_order_run(order_state)
@@ -103,6 +111,15 @@ class OrderFulfillmentOrchestrator:
                 AppendOnlyRunLogger.log_order_run(order_state)
                 return order_state
 
+            transition_order_status(
+                db,
+                db_order,
+                OrderStatus.RESERVED,
+                actor="InventoryAgent",
+                reason="Inventory atomically reserved.",
+            )
+            db.commit()
+
             # STAGE 3: Fraud Check Agent (Deterministic risk scoring & Customer Memory)
             fraud_cleared = self.fraud_agent.evaluate_fraud(
                 order_state=order_state,
@@ -112,8 +129,6 @@ class OrderFulfillmentOrchestrator:
 
             # FRAUD ESCALATION ROUTE BRANCHING
             if not fraud_cleared or order_state.fraud_score >= 70:
-                # Release temporarily held inventory back to available stock
-                InventoryService.release_reservations(db, order_state.order_id)
                 self._route_to_hold(
                     order_state=order_state,
                     db=db,
@@ -127,10 +142,18 @@ class OrderFulfillmentOrchestrator:
                 AppendOnlyRunLogger.log_order_run(order_state)
                 return order_state
 
+            transition_order_status(
+                db,
+                db_order,
+                OrderStatus.FRAUD_CHECKED,
+                actor="FraudCheckAgent",
+                reason=f"Fraud evaluation cleared (score {order_state.fraud_score}/100).",
+            )
+            db.commit()
+
             # STAGE 4: Pricing Agent (Deterministic decimal arithmetic)
             pricing_ok = self.pricing_agent.calculate_pricing(order_state, db)
             if not pricing_ok:
-                InventoryService.release_reservations(db, order_state.order_id)
                 self._route_to_hold(
                     order_state=order_state,
                     db=db,
@@ -144,10 +167,18 @@ class OrderFulfillmentOrchestrator:
                 AppendOnlyRunLogger.log_order_run(order_state)
                 return order_state
 
+            transition_order_status(
+                db,
+                db_order,
+                OrderStatus.PRICED,
+                actor="PricingAgent",
+                reason=f"Finalized payable amount ${order_state.final_amount}.",
+            )
+            db.commit()
+
             # STAGE 5: Dispatch Coordinator (Tracking, carrier selection, courier simulation)
             dispatch_ok = self.dispatch_coordinator.coordinate_dispatch(order_state, db)
             if not dispatch_ok:
-                InventoryService.release_reservations(db, order_state.order_id)
                 self._route_to_hold(
                     order_state=order_state,
                     db=db,
@@ -198,6 +229,28 @@ class OrderFulfillmentOrchestrator:
                 details={"error_type": type(exc).__name__, "summary": clean_msg},
             )
             try:
+                failed_order = db.query(Order).filter(Order.id == order_state.order_id).first()
+                if failed_order is not None:
+                    try:
+                        curr_status = OrderStatus(failed_order.status)
+                    except ValueError:
+                        curr_status = None
+                    if curr_status is not None and curr_status not in TERMINAL_ORDER_STATUSES:
+                        transition_order_status(
+                            db,
+                            failed_order,
+                            OrderStatus.FAILED,
+                            actor="OrderOrchestrator",
+                            reason=clean_msg,
+                        )
+                    else:
+                        failed_order.status = OrderStatus.FAILED.value
+                    failed_order.hold_reason = order_state.hold_reason
+                    self._persist_agent_logs(order_state, db)
+                    db.commit()
+            except Exception:
+                db.rollback()
+            try:
                 self.notification_agent.process_notification(order_state)
             except Exception:
                 pass
@@ -207,7 +260,19 @@ class OrderFulfillmentOrchestrator:
     def _check_duplicate_order(self, order_state: OrderState, db: Session) -> Optional[str]:
         """Reject duplicate order IDs before validation or order creation."""
         existing_order = db.query(Order).filter(Order.id == order_state.order_id).first()
-        if existing_order and existing_order.status in ["DISPATCHED", "HELD", "PROCESSING"]:
+        active_or_terminal = {
+            "RECEIVED",
+            "VALIDATED",
+            "RESERVED",
+            "FRAUD_CHECKED",
+            "PRICED",
+            "DISPATCHED",
+            "HELD",
+            "HELD_FOR_REVIEW",
+            "OUT_OF_STOCK",
+            "PROCESSING",
+        }
+        if existing_order and existing_order.status in active_or_terminal:
             order_state.dispatch_status = "REJECTED_DUPLICATE"
             order_state.hold_reason = (
                 f"Duplicate Order Error: Order '{order_state.order_id}' has already been processed "
@@ -224,11 +289,28 @@ class OrderFulfillmentOrchestrator:
             return "DUPLICATE"
         return None
 
-    def _initialize_order_record(self, order_state: OrderState, db: Session) -> Optional[Order]:
-        """Create or update database Order row after validating catalog items strictly."""
+    def _initialize_order_record(
+        self,
+        order_state: OrderState,
+        db: Session,
+        idempotency_key: Optional[str] = None,
+    ) -> Optional[Order]:
+        """Create database Order row (RECEIVED -> VALIDATED) after validating catalog items strictly."""
         existing_order = db.query(Order).filter(Order.id == order_state.order_id).first()
+        active_or_terminal = {
+            "RECEIVED",
+            "VALIDATED",
+            "RESERVED",
+            "FRAUD_CHECKED",
+            "PRICED",
+            "DISPATCHED",
+            "HELD",
+            "HELD_FOR_REVIEW",
+            "OUT_OF_STOCK",
+            "PROCESSING",
+        }
         if existing_order:
-            if existing_order.status in ["DISPATCHED", "HELD", "PROCESSING"]:
+            if existing_order.status in active_or_terminal:
                 order_state.dispatch_status = "REJECTED_DUPLICATE"
                 order_state.hold_reason = (
                     f"Duplicate Order Error: Order '{order_state.order_id}' has already been processed "
@@ -279,7 +361,7 @@ class OrderFulfillmentOrchestrator:
         db_order = Order(
             id=order_state.order_id,
             customer_id=order_state.customer_id,
-            status="PROCESSING",
+            status=OrderStatus.RECEIVED.value,
             shipping_address=order_state.shipping_address.full_address(),
             billing_address=(
                 order_state.payment_information.billing_address.full_address()
@@ -288,10 +370,12 @@ class OrderFulfillmentOrchestrator:
             ),
             payment_method=order_state.payment_information.payment_method,
             coupon_code=order_state.coupon_code,
+            idempotency_key=idempotency_key,
             subtotal=Decimal("0.00"),
             total_amount=Decimal("0.00"),
         )
         db.add(db_order)
+        db.flush()
 
         for prod, item in resolved_rows:
             db_item = OrderItem(
@@ -306,6 +390,20 @@ class OrderFulfillmentOrchestrator:
             )
             db.add(db_item)
 
+        record_initial_order_event(
+            db,
+            db_order,
+            actor="OrderOrchestrator",
+            reason="Order payload received.",
+        )
+        transition_order_status(
+            db,
+            db_order,
+            OrderStatus.VALIDATED,
+            actor="ValidationAgent",
+            reason="Catalog and structural validation passed.",
+        )
+
         db.commit()
         db.refresh(db_order)
         return db_order
@@ -318,24 +416,38 @@ class OrderFulfillmentOrchestrator:
         reason: str,
         stage: str,
     ) -> None:
-        """Route order to the Hold Queue, release any reserved stock, and persist execution logs."""
+        """Route order to hold/out-of-stock/failed state, release any reserved stock, and persist events."""
         InventoryService.release_reservations(db, order_state.order_id)
         order_state.dispatch_status = "HELD"
         order_state.hold_reason = reason
 
+        target_status = OrderStatus.HELD
+        actor = "OrderOrchestrator"
         if stage == "VALIDATION_FAILED":
             order_state.validation_status = "FAILED"
+            target_status = OrderStatus.FAILED_VALIDATION
+            actor = "ValidationAgent"
         elif stage == "INVENTORY_HELD":
             if order_state.substitute_recommendations:
                 order_state.inventory_status = "SUBSTITUTE_RECOMMENDED"
             else:
                 order_state.inventory_status = "INSUFFICIENT_STOCK"
+            target_status = OrderStatus.OUT_OF_STOCK
+            actor = "InventoryAgent"
         elif stage == "FRAUD_HELD":
             order_state.fraud_status = "HIGH_RISK_HELD"
+            target_status = OrderStatus.HELD
+            actor = "FraudCheckAgent"
         elif stage == "PRICING_FAILED":
             order_state.pricing_status = "FAILED"
+            order_state.dispatch_status = "FAILED"
+            target_status = OrderStatus.FAILED
+            actor = "PricingAgent"
+        elif stage == "DISPATCH_FAILED":
+            target_status = OrderStatus.HELD
+            actor = "DispatchCoordinator"
 
-        db_order.status = "HELD"
+        transition_order_status(db, db_order, target_status, actor=actor, reason=reason)
         db_order.hold_reason = reason
         db_order.fraud_score = Decimal(str(order_state.fraud_score))
 
@@ -350,7 +462,13 @@ class OrderFulfillmentOrchestrator:
         db_order: Order,
     ) -> None:
         """Update Order record with final amounts, tracking ID, and record in customer history memory."""
-        db_order.status = "DISPATCHED"
+        transition_order_status(
+            db,
+            db_order,
+            OrderStatus.DISPATCHED,
+            actor="DispatchCoordinator",
+            reason=f"Dispatched via {order_state.carrier} (Tracking: {order_state.tracking_id}).",
+        )
         db_order.subtotal = order_state.subtotal
         db_order.discount_amount = order_state.discount_amount
         db_order.tax_amount = order_state.tax_amount

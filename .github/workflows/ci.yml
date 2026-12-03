@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master, "chore/**"]
+    branches: [main, master, "chore/**", "feat/**"]
   pull_request:
     branches: [main, master]
 
@@ -63,8 +63,21 @@ jobs:
       - name: Run Mypy typecheck
         run: mypy backend/app
 
+      - name: Run Alembic migrations against PostgreSQL
+        run: alembic upgrade head
+
       - name: Run Pytest with Coverage (PostgreSQL)
         run: pytest backend/tests -v --cov=backend/app --cov-report=term-missing --cov-report=xml
+
+      - name: Enforce >= 80% coverage on agents and services
+        run: pytest backend/tests -q --cov=backend/app/agents --cov=backend/app/services --cov-report=term-missing --cov-fail-under=80
+
+      - name: Run PostgreSQL concurrency test 20 times (zero flakes)
+        run: |
+          for i in $(seq 1 20); do
+            echo "=== Concurrency iteration $i/20 ==="
+            pytest backend/tests/integrity/test_concurrency_postgres.py -m concurrency -v || exit 1
+          done
 
   frontend:
     name: Frontend (Lint, Typecheck & Build)

@@ -120,8 +120,41 @@ class InventoryAgent(BaseOrchestratorAgent):
         )
 
         if not reserve_res["success"]:
-            order_state.inventory_status = "INSUFFICIENT_STOCK"
-            order_state.hold_reason = reserve_res["message"]
+            substitutes = [SubstituteRecommendation(**s) for s in reserve_res.get("substitutes", [])]
+            backorders = [BackorderProposal(**b) for b in reserve_res.get("backorders", [])]
+            if substitutes:
+                order_state.substitute_recommendations = substitutes
+            if backorders:
+                order_state.backorder_proposals = backorders
+
+            if substitutes:
+                order_state.inventory_status = "SUBSTITUTE_RECOMMENDED"
+                order_state.hold_reason = (
+                    f"Inventory Notice: Out of stock. Substitute suggested: {substitutes[0].substitute_name} "
+                    f"({substitutes[0].substitute_sku}). Customer approval required before changing order."
+                )
+            elif backorders:
+                order_state.inventory_status = "BACKORDER_PROPOSED"
+                order_state.hold_reason = (
+                    f"Inventory Notice: Item {backorders[0].sku} is on backorder. "
+                    f"Estimated restock: {backorders[0].estimated_restock_days} days. Customer confirmation needed."
+                )
+            else:
+                order_state.inventory_status = "INSUFFICIENT_STOCK"
+                order_state.hold_reason = reserve_res["message"]
+
+            self.record_agent_log(
+                order_state,
+                action="InventoryHoldDecision",
+                status="HELD",
+                message=order_state.hold_reason or "Stock unavailable.",
+                start_time=start_time,
+                details={
+                    "substitutes": [s.model_dump() for s in order_state.substitute_recommendations],
+                    "backorders": [b.model_dump() for b in order_state.backorder_proposals],
+                    "requires_customer_approval": True,
+                },
+            )
             return False
 
         # Success path

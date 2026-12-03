@@ -31,6 +31,7 @@ from backend.app.schemas.order_state import (
     PaymentState,
 )
 from backend.app.services.catalog_service import quantize_currency, validate_and_resolve_order_items
+from backend.app.services.inventory_service import InventoryService
 
 # ==============================================================================
 # AGENT 1: VALIDATION AGENT TOOLS
@@ -193,49 +194,32 @@ def check_stock_availability(db: Any, items: List[OrderItemState]) -> Dict[str, 
 def reserve_stock_atomic(
     db: Any, order_id: str, items: List[OrderItemState], timeout_minutes: int = 15
 ) -> Dict[str, Any]:
-    """Deduct stock and insert inventory reservations atomically."""
-    # Check availability first
-    check = check_stock_availability(db, items)
-    if not check["all_available"]:
+    """Deduct stock and insert inventory reservations atomically via InventoryService."""
+    success, substitutes, backorders, message = InventoryService.verify_and_reserve_stock(
+        db=db,
+        order_id=order_id,
+        items=items,
+        reservation_timeout_minutes=timeout_minutes,
+    )
+    if not success:
         return {
             "success": False,
-            "message": f"Stock verification failed: {'; '.join(check['insufficient_items'])}",
-            "substitutes": check["substitutes"],
-            "backorders": check["backorders"],
+            "message": message,
+            "substitutes": [s.model_dump() for s in substitutes],
+            "backorders": [b.model_dump() for b in backorders],
             "reservation_ids": [],
         }
 
-    now_utc = datetime.now(timezone.utc)
-    expires_at = now_utc + timedelta(minutes=timeout_minutes)
-    reservation_ids = []
-
-    for item in items:
-        query = db.query(Product).filter(Product.sku == item.sku)
-        if hasattr(db, "bind") and db.bind and db.bind.dialect.name == "postgresql":
-            query = query.with_for_update(nowait=False)
-        product = query.first()
-        if product:
-            product.stock_quantity -= item.quantity
-            res_id = f"RES-{uuid.uuid4().hex[:8].upper()}"
-            reservation = InventoryReservation(
-                id=res_id,
-                order_id=order_id,
-                product_id=product.id,
-                quantity_reserved=item.quantity,
-                status="RESERVED",
-                expires_at=expires_at,
-            )
-            db.add(reservation)
-            reservation_ids.append(res_id)
-
-    db.commit()
+    reservations = db.query(InventoryReservation).filter(InventoryReservation.order_id == order_id).all()
+    reservation_ids = [r.id for r in reservations]
+    expires_at = reservations[0].expires_at.isoformat() if reservations else None
     return {
         "success": True,
-        "message": f"All {len(items)} item(s) reserved atomically.",
+        "message": message,
         "substitutes": [],
         "backorders": [],
         "reservation_ids": reservation_ids,
-        "expires_at": expires_at.isoformat(),
+        "expires_at": expires_at,
     }
 
 
@@ -244,24 +228,10 @@ def reserve_stock_atomic(
     description="Releases active inventory reservations and restores stock quantities on cancellation or fraud hold.",
 )
 def release_stock_reservation(db: Any, order_id: str) -> Dict[str, Any]:
-    """Release active inventory reservations back to catalog stock."""
-    reservations = (
-        db.query(InventoryReservation)
-        .filter(InventoryReservation.order_id == order_id, InventoryReservation.status == "RESERVED")
-        .all()
-    )
-    if not reservations:
+    """Idempotently release active inventory reservations back to catalog stock."""
+    released_count = InventoryService.release_reservations(db=db, order_id=order_id)
+    if released_count == 0:
         return {"success": True, "released_count": 0, "message": "No active reservations found to release."}
-
-    released_count = 0
-    for res in reservations:
-        product = db.query(Product).filter(Product.id == res.product_id).first()
-        if product:
-            product.stock_quantity += res.quantity_reserved
-        res.status = "RELEASED"
-        released_count += 1
-
-    db.commit()
     return {
         "success": True,
         "released_count": released_count,
@@ -659,18 +629,10 @@ def create_shipment_record(
         dispatch_notes=f"Dispatched via {carrier} ({shipping_method}). Tracking: {tracking_id}.",
     )
     db.add(shipment)
+    db.flush()
 
-    # Commit inventory reservations
-    reservations = (
-        db.query(InventoryReservation)
-        .filter(InventoryReservation.order_id == order_id, InventoryReservation.status == "RESERVED")
-        .all()
-    )
-    for res in reservations:
-        res.status = "COMMITTED"
-
-    db.commit()
-    return {"shipment_id": shipment_id, "status": "DISPATCHED", "committed_reservations": len(reservations)}
+    committed = InventoryService.commit_reservations(db=db, order_id=order_id)
+    return {"shipment_id": shipment_id, "status": "DISPATCHED", "committed_reservations": committed}
 
 
 # ==============================================================================

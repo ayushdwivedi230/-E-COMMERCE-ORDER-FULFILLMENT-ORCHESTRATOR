@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from backend.app.api.products import router as products_router
 from backend.app.api.websocket import router as websocket_router
 from backend.app.config import settings
 from backend.app.database import SessionLocal, get_db, init_db
+from backend.app.services.inventory_service import InventoryService
 from backend.app.services.seed_data import seed_database
 
 logging.basicConfig(
@@ -23,6 +25,22 @@ logger = logging.getLogger("ecommerce")
 
 
 BUILD_VERSION = "v2.2.0-catalog-invariants"  # Render deploy verification tag
+
+
+async def _reservation_reaper_loop() -> None:
+    """Periodically reclaim expired inventory reservations stuck in RESERVED."""
+    interval = max(5, settings.RESERVATION_REAPER_INTERVAL_SECONDS)
+    while True:
+        await asyncio.sleep(interval)
+        db = SessionLocal()
+        try:
+            released = InventoryService.release_expired_reservations(db)
+            if released > 0:
+                logger.info("TTL reaper released %s expired inventory reservation(s).", released)
+        except Exception as exc:
+            logger.warning("Reservation TTL reaper error: %s", exc)
+        finally:
+            db.close()
 
 
 @asynccontextmanager
@@ -42,7 +60,15 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
-    yield
+    reaper_task = asyncio.create_task(_reservation_reaper_loop())
+    try:
+        yield
+    finally:
+        reaper_task.cancel()
+        try:
+            await reaper_task
+        except asyncio.CancelledError:
+            pass
     logger.info("Application shutting down.")
 
 

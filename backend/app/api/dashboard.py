@@ -21,8 +21,14 @@ def get_dashboard_analytics(db: Session = Depends(get_db)) -> Dict[str, Any]:
     # 1. Order Status Counts
     total_orders = db.query(Order).count()
     completed_orders = db.query(Order).filter(Order.status == "DISPATCHED").count()
-    held_orders = db.query(Order).filter(Order.status == "HELD").count()
-    pending_orders = db.query(Order).filter(Order.status.in_(["PENDING", "PROCESSING"])).count()
+    held_orders = db.query(Order).filter(Order.status.in_(["HELD", "HELD_FOR_REVIEW", "OUT_OF_STOCK"])).count()
+    pending_orders = (
+        db.query(Order)
+        .filter(
+            Order.status.in_(["PENDING", "PROCESSING", "RECEIVED", "VALIDATED", "RESERVED", "FRAUD_CHECKED", "PRICED"])
+        )
+        .count()
+    )
 
     # 2. Revenue Calculations (Dispatched Orders)
     revenue_query = db.query(func.sum(Order.total_amount)).filter(Order.status == "DISPATCHED").scalar()

@@ -51,7 +51,7 @@ def test_exact_reproduction_kb_mech_rgb_resolves_to_prod_001(db_session: Session
         payment_information=_make_payment(),
     )
 
-    result = process_order(request=req, background_tasks=bg, db=db_session)
+    result = process_order(request=req, background_tasks=bg, idempotency_key="inv-kb-001", db=db_session)
     assert result.dispatch_status == "DISPATCHED"
     assert len(result.items) == 1
     assert result.items[0].product_id == "PROD-001"
@@ -226,7 +226,7 @@ def test_unknown_sku_rejected_before_persisting_order_or_order_items(db_session:
         payment_information=_make_payment(),
     )
 
-    result = process_order(request=req, background_tasks=bg, db=db_session)
+    result = process_order(request=req, background_tasks=bg, idempotency_key="inv-unknown-002", db=db_session)
     assert result.validation_status == "FAILED"
     assert result.dispatch_status == "HELD"
     assert "PRODUCT_NOT_FOUND" in result.hold_reason
@@ -249,7 +249,7 @@ def test_missing_product_in_db_rejected_via_api(db_session: Session):
         payment_information=_make_payment(),
     )
 
-    result = process_order(request=req, background_tasks=bg, db=db_session)
+    result = process_order(request=req, background_tasks=bg, idempotency_key="inv-missing-003", db=db_session)
     assert result.validation_status == "FAILED"
     assert result.dispatch_status == "HELD"
     assert "PRODUCT_NOT_FOUND" in result.hold_reason
@@ -271,7 +271,7 @@ def test_inactive_product_rejected_before_persistence(db_session: Session):
         payment_information=_make_payment(),
     )
 
-    result = process_order(request=req, background_tasks=bg, db=db_session)
+    result = process_order(request=req, background_tasks=bg, idempotency_key="inv-inactive-004", db=db_session)
     assert result.validation_status == "FAILED"
     assert "PRODUCT_INACTIVE" in result.hold_reason
     assert db_session.query(Order).filter(Order.id == result.order_id).first() is None

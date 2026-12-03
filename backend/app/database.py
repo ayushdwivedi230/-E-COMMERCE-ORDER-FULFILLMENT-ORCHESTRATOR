@@ -13,9 +13,13 @@ logger = logging.getLogger("ecommerce.database")
 
 db_url = settings.effective_database_url
 
-# Handle SQLite vs PostgreSQL engine arguments and cross-platform relative paths
+# Handle SQLite (quick local unit tests only; NOT concurrency-safe) vs PostgreSQL
 connect_args: Dict[str, Any] = {}
 if db_url.startswith("sqlite"):
+    logger.warning(
+        "Using SQLite (%s): intended ONLY for quick local unit tests; SQLite is NOT concurrency-safe.",
+        db_url,
+    )
     connect_args["check_same_thread"] = False
     connect_args["timeout"] = 15
     if db_url != "sqlite:///:memory:":

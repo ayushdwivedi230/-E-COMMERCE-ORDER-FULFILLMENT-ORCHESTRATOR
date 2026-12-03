@@ -15,8 +15,9 @@ class Settings(BaseSettings):
     PORT: int = 8000
     DEBUG: bool = True
 
-    # Database
-    DATABASE_URL: str = "sqlite:///./ecommerce.db"
+    # Database — PostgreSQL is the primary runtime database.
+    # SQLite is supported ONLY for quick local unit tests (not concurrency-safe).
+    DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/ecommerce_db"
 
     @property
     def effective_database_url(self) -> str:
@@ -31,7 +32,7 @@ class Settings(BaseSettings):
         ):
             raw_path = url.replace("sqlite:///", "", 1)
             if not Path(raw_path).parent.exists():
-                url = "sqlite:///./ecommerce.db"
+                url = "postgresql://postgres:postgres@localhost:5432/ecommerce_db"
         # Standardize PostgreSQL URI scheme for SQLAlchemy compatibility
         if url.startswith("postgres://"):
             url = url.replace("postgres://", "postgresql://", 1)
@@ -56,6 +57,10 @@ class Settings(BaseSettings):
     FREE_SHIPPING_THRESHOLD: Decimal = Decimal("100.00")
     STANDARD_SHIPPING_COST: Decimal = Decimal("5.00")
     EXPRESS_SHIPPING_COST: Decimal = Decimal("15.00")
+
+    # Inventory Reservation TTL & Reaper
+    RESERVATION_TTL_MINUTES: int = 15
+    RESERVATION_REAPER_INTERVAL_SECONDS: int = 60
 
     # LLM / AI Configuration
     ENABLE_LLM_REASONING: bool = False

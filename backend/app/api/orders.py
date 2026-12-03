@@ -1,21 +1,27 @@
 import uuid
 from decimal import Decimal
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from backend.app.api.websocket import ws_manager
 from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.fraud import FraudReview
-from backend.app.models.order import Order, OrderItem
+from backend.app.models.order import Order, OrderEvent, OrderItem
 from backend.app.models.shipment import Shipment
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
 from backend.app.schemas.order import OrderSummaryResponse, ProcessOrderRequest
 from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
+from backend.app.services.idempotency_service import execute_idempotent
 from backend.app.services.inventory_service import InventoryService
+from backend.app.services.order_state_machine import (
+    InvalidOrderTransitionError,
+    OrderStatus,
+    transition_order_status,
+)
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 orchestrator = OrderFulfillmentOrchestrator()
@@ -29,72 +35,122 @@ async def broadcast_order_event(event_type: str, payload: dict):
         pass
 
 
+def _execute_order_submission(
+    request: ProcessOrderRequest,
+    background_tasks: BackgroundTasks,
+    db: Session,
+    idempotency_key: Optional[str],
+) -> OrderState:
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Idempotency-Key header is required and cannot be blank.",
+        )
+
+    normalized_key = idempotency_key.strip()
+    payload = request.model_dump(mode="json")
+
+    def _run_pipeline() -> tuple[int, str, Optional[str]]:
+        order_id = f"ORD-{uuid.uuid4().hex[:8].upper()}"
+
+        items_state: List[OrderItemState] = []
+        for item in request.items:
+            prod = resolve_product_by_sku(db, item.sku)
+            if prod and prod.is_active and prod.price is not None and Decimal(str(prod.price)) > Decimal("0.00"):
+                unit_price = quantize_currency(Decimal(str(prod.price)))
+                total_price = quantize_currency(unit_price * Decimal(str(item.quantity)))
+                items_state.append(
+                    OrderItemState(
+                        product_id=prod.id,
+                        sku=prod.sku,
+                        name=prod.name,
+                        quantity=item.quantity,
+                        unit_price=unit_price,
+                        total_price=total_price,
+                    )
+                )
+            else:
+                items_state.append(
+                    OrderItemState(
+                        product_id=None,
+                        sku=item.sku,
+                        name=item.sku,
+                        quantity=item.quantity,
+                        unit_price=Decimal("0.00"),
+                        total_price=Decimal("0.00"),
+                    )
+                )
+
+        order_state = OrderState(
+            order_id=order_id,
+            customer_id=request.customer_id,
+            items=items_state,
+            shipping_address=request.shipping_address,
+            payment_information=request.payment_information,
+            coupon_code=request.coupon_code,
+        )
+
+        final_state = orchestrator.process_order_pipeline(
+            order_state=order_state,
+            db=db,
+            simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
+            idempotency_key=normalized_key,
+        )
+        persisted_order_exists = db.query(Order.id).filter(Order.id == final_state.order_id).first() is not None
+        persisted_order_id = final_state.order_id if persisted_order_exists else None
+        return 200, final_state.model_dump_json(), persisted_order_id
+
+    _, response_body, replayed = execute_idempotent(
+        db=db,
+        idempotency_key=normalized_key,
+        payload=payload,
+        work_fn=_run_pipeline,
+    )
+    final_state = OrderState.model_validate_json(response_body)
+
+    if not replayed:
+        background_tasks.add_task(
+            broadcast_order_event,
+            "ORDER_PROCESSED",
+            final_state.model_dump(mode="json"),
+        )
+
+    return final_state
+
+
+@router.post("", response_model=OrderState)
+def create_order(
+    request: ProcessOrderRequest,
+    background_tasks: BackgroundTasks,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+):
+    """Idempotent order creation & orchestration endpoint requiring `Idempotency-Key`."""
+    return _execute_order_submission(
+        request=request,
+        background_tasks=background_tasks,
+        db=db,
+        idempotency_key=idempotency_key,
+    )
+
+
 @router.post("/process", response_model=OrderState)
 def process_order(
     request: ProcessOrderRequest,
     background_tasks: BackgroundTasks,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
 ):
     """
     Primary endpoint: submits an order to the 5-Agent Multi-Agent Fulfillment Pipeline.
-    Returns either a confirmed and dispatched order with tracking information,
-    or a held order with the reason.
+    Requires `Idempotency-Key` header to prevent duplicate reservations on client retries.
     """
-    order_id = f"ORD-{uuid.uuid4().hex[:8].upper()}"
-
-    # Build initial items state from authoritative catalog (never fabricate PENDING or placeholder IDs)
-    items_state: List[OrderItemState] = []
-    for item in request.items:
-        prod = resolve_product_by_sku(db, item.sku)
-        if prod and prod.is_active and prod.price is not None and Decimal(str(prod.price)) > Decimal("0.00"):
-            unit_price = quantize_currency(Decimal(str(prod.price)))
-            total_price = quantize_currency(unit_price * Decimal(str(item.quantity)))
-            items_state.append(
-                OrderItemState(
-                    product_id=prod.id,
-                    sku=prod.sku,
-                    name=prod.name,
-                    quantity=item.quantity,
-                    unit_price=unit_price,
-                    total_price=total_price,
-                )
-            )
-        else:
-            items_state.append(
-                OrderItemState(
-                    product_id=None,
-                    sku=item.sku,
-                    name=item.sku,
-                    quantity=item.quantity,
-                    unit_price=Decimal("0.00"),
-                    total_price=Decimal("0.00"),
-                )
-            )
-
-    order_state = OrderState(
-        order_id=order_id,
-        customer_id=request.customer_id,
-        items=items_state,
-        shipping_address=request.shipping_address,
-        payment_information=request.payment_information,
-        coupon_code=request.coupon_code,
-    )
-
-    # Execute orchestrator pipeline
-    final_state = orchestrator.process_order_pipeline(
-        order_state=order_state,
+    return _execute_order_submission(
+        request=request,
+        background_tasks=background_tasks,
         db=db,
-        simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
+        idempotency_key=idempotency_key,
     )
-
-    # Broadcast event via WebSocket
-    background_tasks.add_task(
-        broadcast_order_event,
-        "ORDER_PROCESSED",
-        final_state.model_dump(mode="json"),
-    )
-
-    return final_state
 
 
 @router.get("", response_model=List[OrderSummaryResponse])
@@ -125,7 +181,12 @@ def get_orders(db: Session = Depends(get_db)):
 @router.get("/queue/held")
 def get_held_orders(db: Session = Depends(get_db)):
     """Retrieve orders currently held in the escalation review queue with full customer and fraud audit data."""
-    held_orders = db.query(Order).filter(Order.status == "HELD").order_by(Order.created_at.desc()).all()
+    held_orders = (
+        db.query(Order)
+        .filter(Order.status.in_(["HELD", "HELD_FOR_REVIEW", "OUT_OF_STOCK"]))
+        .order_by(Order.created_at.desc())
+        .all()
+    )
     results = []
     for o in held_orders:
         reviews = db.query(FraudReview).filter(FraudReview.order_id == o.id).all()
@@ -179,6 +240,7 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
     logs = db.query(AgentLog).filter(AgentLog.order_id == order_id).order_by(AgentLog.created_at.asc()).all()
     shipment = db.query(Shipment).filter(Shipment.order_id == order_id).first()
     reviews = db.query(FraudReview).filter(FraudReview.order_id == order_id).all()
+    events = db.query(OrderEvent).filter(OrderEvent.order_id == order_id).order_by(OrderEvent.created_at.asc()).all()
 
     return {
         "order_id": order.id,
@@ -240,6 +302,17 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
             }
             for r in reviews
         ],
+        "events": [
+            {
+                "id": e.id,
+                "from_status": e.from_status,
+                "to_status": e.to_status,
+                "actor": e.actor,
+                "reason": e.reason,
+                "created_at": e.created_at,
+            }
+            for e in events
+        ],
         "notification_draft": (
             {
                 "channel": "EMAIL_AND_SMS",
@@ -275,6 +348,13 @@ def get_execution_run_logs(limit: int = 50):
     return AppendOnlyRunLogger.read_recent_runs(limit=limit)
 
 
+@router.post("/cleanup-expired-reservations")
+def cleanup_expired_reservations(db: Session = Depends(get_db)):
+    """Release expired RESERVED inventory holds and mark incomplete orders FAILED."""
+    released = InventoryService.release_expired_reservations(db)
+    return {"released_reservations": released}
+
+
 @router.post("/{order_id}/override-hold")
 def override_held_order(
     order_id: str,
@@ -286,7 +366,7 @@ def override_held_order(
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    if order.status != "HELD":
+    if order.status not in ("HELD", "HELD_FOR_REVIEW"):
         raise HTTPException(status_code=400, detail=f"Order is not in HELD status (current: {order.status})")
 
     items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
@@ -337,6 +417,16 @@ def override_held_order(
 
     # Run remaining stages: Pricing & Dispatch
     orchestrator.pricing_agent.calculate_pricing(order_state, db)
+    try:
+        transition_order_status(
+            db,
+            order,
+            OrderStatus.PRICED,
+            actor="ComplianceAuditor",
+            reason=f"Hold overridden: {auditor_notes}",
+        )
+    except InvalidOrderTransitionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     orchestrator.dispatch_coordinator.coordinate_dispatch(order_state, db)
     orchestrator._finalize_dispatched_order(order_state, db, order)
 
@@ -362,10 +452,19 @@ def reject_held_order(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    order.status = "REJECTED_FRAUD"
+    try:
+        transition_order_status(
+            db,
+            order,
+            OrderStatus.REJECTED_FRAUD,
+            actor="ComplianceAuditor",
+            reason=f"Auditor Rejection: {rejection_reason}",
+        )
+    except InvalidOrderTransitionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     order.hold_reason = f"Auditor Rejection: {rejection_reason}"
 
-    # Release any reservations
+    # Release any reservations idempotently
     InventoryService.release_reservations(db, order_id)
 
     # Update fraud review decision
