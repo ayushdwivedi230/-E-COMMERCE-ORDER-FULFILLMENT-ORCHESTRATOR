@@ -150,18 +150,43 @@ $env:PYTHONPATH="."; python scripts/demo_scenarios.py
 jupyter notebook notebooks/demo_orchestrator.ipynb
 ```
 
-### 4. Inspect Append-Only Execution Logs
+### 4. Inspect Order Run Logs (DB & On-Demand Export)
+
+Pipeline runs persist state transitions in `order_events`, agent telemetry in `agent_logs`, and structured JSON logs with `correlation_id` to `stdout`. Export runs to JSONL on demand with:
 
 ```bash
-# Linux / macOS
-tail -n 2 logs/execution_run_log.jsonl
-
-# Windows PowerShell
-Get-Content logs/execution_run_log.jsonl -Tail 2
+PYTHONPATH=. python scripts/export_run_logs.py --output exports/order_runs.jsonl
 ```
 
 ---
 
-## 7. License
+## 7. Async Processing, Outbox, Security & Safe LLM Boundaries
+
+### Async Queue & Transactional Outbox
+- `POST /api/orders` immediately persists `Order(status="RECEIVED")` + `OrderEvent`, returning **HTTP 202 Accepted** with `order_id` and `correlation_id`, then dispatches `orderflow.process_order` to Celery + Redis.
+- Multi-replica Celery workers (`worker` service in `docker-compose.yml`) lock orders (`FOR UPDATE SKIP LOCKED` on PostgreSQL) and enforce DB state-machine transitions. Transient failures retry with exponential backoff (`ORDER_MAX_RETRIES`, `ORDER_RETRY_BACKOFF_SECONDS`) before transitioning to `DEAD_LETTER`.
+- Customer notifications are written to `outbox` inside the same DB transaction as order state updates (`OutboxService`) and relayed idempotently into `delivered_notifications` keyed by `idempotency_key`.
+
+### Authentication, RBAC & HTTP Hardening
+- **Argon2id + JWT** access & refresh tokens (`/api/auth/register`, `/api/auth/login`, `/api/auth/refresh`, `/api/auth/me`).
+- **Roles:**
+  - `customer` — submit and view only their own orders (`GET /api/orders`, `GET /api/orders/{id}`).
+  - `fraud_auditor` & `admin` — inspect held orders and approve (`POST /api/fraud-review/{order_id}/approve`, safely re-reserving stock before pricing & dispatch) or reject (`POST /api/fraud-review/{order_id}/reject`).
+- Middleware enforces `X-Correlation-ID`, security headers (`nosniff`, `DENY`), `1 MiB` request size limit (`413`), Redis/in-memory rate limiting (`429`), explicit CORS allowlist, and fail-fast production startup if `JWT_SECRET_KEY` or `CORS_ORIGINS` are weak (`APP_ENV=production`).
+
+### Observability
+- **Health & Readiness:** `/health` (liveness) and `/ready` (verifies DB `SELECT 1` + Redis `PING`, returning `503` if degraded).
+- **Metrics & Dashboards:** Prometheus metrics at `/metrics` (`orderflow_orders_total`, `orderflow_agent_execution_duration_seconds`, `orderflow_fraud_hold_rate`, `orderflow_stockout_rate`, `orderflow_order_queue_depth`), scraped by optional `prometheus` and `grafana` (`ops/grafana/dashboard.json`) services via `docker compose --profile monitoring up`.
+
+### Deterministic Logic vs. LLM Boundaries
+
+| Layer | Controlled By | Guarantee |
+|---|---|---|
+| Validation, Inventory, Stock Locks, Pricing (`Decimal`), Fraud Score (`0-100`), Hold/Approve/Reject Decision, Dispatch Routing | **100% Deterministic Python + PostgreSQL** | Zero LLM involvement; strict ACID transactions, conditional SQL stock updates, `CHECK` constraints, and rule thresholds. |
+| Fraud Hold Auditor Summary & Customer Notification Drafts | **Provider-Agnostic `LLMClient`** (`fake`, `openai`, `gemini`, `anthropic`) | Optional (`ENABLE_LLM_REASONING`); all free-text is PII-scrubbed & injection-neutralized; JSON outputs strictly validated with Pydantic (`FraudHoldExplanation`, `CustomerNotificationDraft`); any contradiction, invented dollar amount, PII leak, or timeout falls back to deterministic templates. |
+
+---
+
+## 8. License
 
 This project is licensed under the MIT License — see [LICENSE](LICENSE).

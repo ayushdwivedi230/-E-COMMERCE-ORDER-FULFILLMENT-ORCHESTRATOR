@@ -177,16 +177,30 @@ class InventoryService:
                         raise _InsufficientStockRaceError(sku)
 
                     db.expire(product)
-                    reservation = InventoryReservation(
-                        id=f"RES-{uuid.uuid4().hex[:8].upper()}",
-                        order_id=order_id,
-                        product_id=product.id,
-                        sku=product.sku,
-                        quantity_reserved=qty,
-                        status="RESERVED",
-                        expires_at=expires_at,
+                    existing_row = (
+                        db.query(InventoryReservation)
+                        .filter(
+                            InventoryReservation.order_id == order_id,
+                            InventoryReservation.sku == product.sku,
+                        )
+                        .first()
                     )
-                    db.add(reservation)
+                    if existing_row is not None and existing_row.status == "RELEASED":
+                        existing_row.quantity_reserved = qty
+                        existing_row.status = "RESERVED"
+                        existing_row.expires_at = expires_at
+                        existing_row.updated_at = now_utc
+                    else:
+                        reservation = InventoryReservation(
+                            id=f"RES-{uuid.uuid4().hex[:8].upper()}",
+                            order_id=order_id,
+                            product_id=product.id,
+                            sku=product.sku,
+                            quantity_reserved=qty,
+                            status="RESERVED",
+                            expires_at=expires_at,
+                        )
+                        db.add(reservation)
 
                 db.flush()
 

@@ -36,6 +36,8 @@ class Order(Base):
     hold_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tracking_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), unique=True, nullable=True, index=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    payload_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 

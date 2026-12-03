@@ -18,6 +18,8 @@ class OrderStatus(str, Enum):
     OUT_OF_STOCK = "OUT_OF_STOCK"
     HELD = "HELD"
     HELD_FOR_REVIEW = "HELD_FOR_REVIEW"
+    RETRYING = "RETRYING"
+    DEAD_LETTER = "DEAD_LETTER"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
     REJECTED_FRAUD = "REJECTED_FRAUD"
@@ -32,6 +34,8 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
         {
             OrderStatus.VALIDATED,
             OrderStatus.FAILED_VALIDATION,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
             OrderStatus.FAILED,
             OrderStatus.CANCELLED,
         }
@@ -41,6 +45,8 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
             OrderStatus.RESERVED,
             OrderStatus.OUT_OF_STOCK,
             OrderStatus.HELD,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
             OrderStatus.FAILED,
             OrderStatus.CANCELLED,
         }
@@ -50,6 +56,8 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
             OrderStatus.FRAUD_CHECKED,
             OrderStatus.HELD,
             OrderStatus.HELD_FOR_REVIEW,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
             OrderStatus.FAILED,
             OrderStatus.CANCELLED,
         }
@@ -59,6 +67,8 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
             OrderStatus.PRICED,
             OrderStatus.HELD,
             OrderStatus.HELD_FOR_REVIEW,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
             OrderStatus.FAILED,
             OrderStatus.CANCELLED,
         }
@@ -67,12 +77,32 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
         {
             OrderStatus.DISPATCHED,
             OrderStatus.HELD,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
             OrderStatus.FAILED,
             OrderStatus.CANCELLED,
         }
     ),
+    OrderStatus.RETRYING: frozenset(
+        {
+            OrderStatus.VALIDATED,
+            OrderStatus.RESERVED,
+            OrderStatus.FRAUD_CHECKED,
+            OrderStatus.PRICED,
+            OrderStatus.DISPATCHED,
+            OrderStatus.HELD,
+            OrderStatus.OUT_OF_STOCK,
+            OrderStatus.FAILED_VALIDATION,
+            OrderStatus.RETRYING,
+            OrderStatus.DEAD_LETTER,
+            OrderStatus.FAILED,
+            OrderStatus.CANCELLED,
+        }
+    ),
+    OrderStatus.DEAD_LETTER: frozenset(),
     OrderStatus.HELD: frozenset(
         {
+            OrderStatus.FRAUD_CHECKED,
             OrderStatus.PRICED,
             OrderStatus.CANCELLED,
             OrderStatus.REJECTED_FRAUD,
@@ -81,6 +111,7 @@ ALLOWED_TRANSITIONS: Dict[OrderStatus, FrozenSet[OrderStatus]] = {
     ),
     OrderStatus.HELD_FOR_REVIEW: frozenset(
         {
+            OrderStatus.FRAUD_CHECKED,
             OrderStatus.PRICED,
             OrderStatus.CANCELLED,
             OrderStatus.REJECTED_FRAUD,
@@ -105,6 +136,7 @@ TERMINAL_ORDER_STATUSES: FrozenSet[OrderStatus] = frozenset(
     {
         OrderStatus.DISPATCHED,
         OrderStatus.FAILED_VALIDATION,
+        OrderStatus.DEAD_LETTER,
         OrderStatus.FAILED,
         OrderStatus.CANCELLED,
         OrderStatus.REJECTED_FRAUD,

@@ -35,7 +35,7 @@ def test_idempotency_key_required_on_post_orders(db_session: Session):
     """POST /api/orders and /api/orders/process must reject missing or blank Idempotency-Key."""
     req = _sample_request()
     with pytest.raises(HTTPException) as exc1:
-        create_order(request=req, background_tasks=BackgroundTasks(), idempotency_key=None, db=db_session)
+        create_order(request=req, idempotency_key=None, db=db_session)
     assert exc1.value.status_code == 422
 
     with pytest.raises(HTTPException) as exc2:
@@ -49,13 +49,13 @@ def test_idempotency_same_key_same_body_returns_original_without_duplicate(db_se
     initial_stock = db_session.query(Product).filter(Product.sku == "KB-MECH-RGB").first().stock_quantity
 
     req = _sample_request(quantity=2)
-    res1 = create_order(
+    res1 = process_order(
         request=req,
         background_tasks=BackgroundTasks(),
         idempotency_key="idem-key-replay-001",
         db=db_session,
     )
-    res2 = create_order(
+    res2 = process_order(
         request=req,
         background_tasks=BackgroundTasks(),
         idempotency_key="idem-key-replay-001",
@@ -81,7 +81,7 @@ def test_idempotency_same_key_same_body_returns_original_without_duplicate(db_se
 @pytest.mark.integration
 def test_idempotency_same_key_different_body_returns_conflict(db_session: Session):
     """Reusing an Idempotency-Key with a different payload must return HTTP 409 Conflict."""
-    res1 = create_order(
+    res1 = process_order(
         request=_sample_request(quantity=1),
         background_tasks=BackgroundTasks(),
         idempotency_key="idem-key-conflict-002",
@@ -90,7 +90,7 @@ def test_idempotency_same_key_different_body_returns_conflict(db_session: Sessio
     assert res1.dispatch_status == "DISPATCHED"
 
     with pytest.raises(HTTPException) as exc:
-        create_order(
+        process_order(
             request=_sample_request(quantity=3),
             background_tasks=BackgroundTasks(),
             idempotency_key="idem-key-conflict-002",

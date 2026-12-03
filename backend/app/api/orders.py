@@ -1,33 +1,46 @@
+"""Orders API router: async 202 submission, sync debug path, pagination, RBAC, and timelines."""
+
+from __future__ import annotations
+
+import json
 import uuid
 from decimal import Decimal
-from typing import List, Optional
+from typing import Any, List, Literal, Optional, cast
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.api.websocket import ws_manager
 from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
+from backend.app.models.customer import Customer
 from backend.app.models.fraud import FraudReview
 from backend.app.models.order import Order, OrderEvent, OrderItem
 from backend.app.models.shipment import Shipment
+from backend.app.models.user import User
+from backend.app.observability.logging import get_correlation_id
+from backend.app.observability.metrics import refresh_database_gauges
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
 from backend.app.schemas.order import OrderSummaryResponse, ProcessOrderRequest
-from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
+from backend.app.schemas.order_state import OrderItemState, OrderState
+from backend.app.security.auth import get_current_user, require_roles
 from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
 from backend.app.services.idempotency_service import execute_idempotent
 from backend.app.services.inventory_service import InventoryService
 from backend.app.services.order_state_machine import (
     InvalidOrderTransitionError,
     OrderStatus,
+    record_initial_order_event,
     transition_order_status,
 )
+from backend.app.worker.tasks import process_order_async_task
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 orchestrator = OrderFulfillmentOrchestrator()
 
 
-async def broadcast_order_event(event_type: str, payload: dict):
+async def broadcast_order_event(event_type: str, payload: dict[str, Any]) -> None:
     """Helper to broadcast WebSocket events asynchronously."""
     try:
         await ws_manager.broadcast(event_type, payload)
@@ -35,11 +48,23 @@ async def broadcast_order_event(event_type: str, payload: dict):
         pass
 
 
+def _enforce_customer_order_ownership(current_user: Any, customer_id: str) -> None:
+    """Restrict customer-role callers to their own customer_id."""
+    if not isinstance(current_user, User):
+        return
+    if current_user.role == "customer" and current_user.customer_id != customer_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Customers may only submit or access orders belonging to their own account.",
+        )
+
+
 def _execute_order_submission(
     request: ProcessOrderRequest,
     background_tasks: BackgroundTasks,
     db: Session,
     idempotency_key: Optional[str],
+    current_user: Any = None,
 ) -> OrderState:
     if not isinstance(idempotency_key, str) or not idempotency_key.strip():
         raise HTTPException(
@@ -47,6 +72,7 @@ def _execute_order_submission(
             detail="Idempotency-Key header is required and cannot be blank.",
         )
 
+    _enforce_customer_order_ownership(current_user, request.customer_id)
     normalized_key = idempotency_key.strip()
     payload = request.model_dump(mode="json")
 
@@ -108,7 +134,7 @@ def _execute_order_submission(
     )
     final_state = OrderState.model_validate_json(response_body)
 
-    if not replayed:
+    if not replayed and background_tasks is not None:
         background_tasks.add_task(
             broadcast_order_event,
             "ORDER_PROCESSED",
@@ -118,20 +144,95 @@ def _execute_order_submission(
     return final_state
 
 
-@router.post("", response_model=OrderState)
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
 def create_order(
     request: ProcessOrderRequest,
-    background_tasks: BackgroundTasks,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
-):
-    """Idempotent order creation & orchestration endpoint requiring `Idempotency-Key`."""
-    return _execute_order_submission(
-        request=request,
-        background_tasks=background_tasks,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Accept an order asynchronously (202 Accepted) and dispatch background worker processing."""
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Idempotency-Key header is required and cannot be blank.",
+        )
+
+    _enforce_customer_order_ownership(current_user, request.customer_id)
+    normalized_key = idempotency_key.strip()
+    payload = request.model_dump(mode="json")
+
+    def _enqueue_work() -> tuple[int, str, Optional[str]]:
+        customer = db.query(Customer).filter(Customer.id == request.customer_id).first()
+        if customer is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Customer '{request.customer_id}' does not exist.",
+            )
+
+        order_id = f"ORD-{uuid.uuid4().hex[:8].upper()}"
+        correlation_id = get_correlation_id() or f"CORR-{order_id}"
+        serialized_payload = json.dumps(
+            {
+                **payload,
+                "customer_name": customer.name,
+                "customer_email": customer.email,
+                "customer_phone": customer.phone,
+                "correlation_id": correlation_id,
+            }
+        )
+        actor = current_user.email if isinstance(current_user, User) else "API"
+        db_order = Order(
+            id=order_id,
+            customer_id=request.customer_id,
+            status=OrderStatus.RECEIVED.value,
+            shipping_address=request.shipping_address.full_address(),
+            billing_address=(
+                request.payment_information.billing_address.full_address()
+                if request.payment_information.billing_address
+                else request.shipping_address.full_address()
+            ),
+            payment_method=request.payment_information.payment_method,
+            coupon_code=request.coupon_code,
+            idempotency_key=normalized_key,
+            payload_json=serialized_payload,
+            subtotal=Decimal("0.00"),
+            total_amount=Decimal("0.00"),
+        )
+        db.add(db_order)
+        db.flush()
+        record_initial_order_event(
+            db,
+            db_order,
+            actor=actor,
+            reason="Order accepted asynchronously and queued for fulfillment.",
+        )
+        db.commit()
+        refresh_database_gauges(db)
+        body = json.dumps(
+            {
+                "order_id": order_id,
+                "status": OrderStatus.RECEIVED.value,
+                "message": "Order accepted for asynchronous fulfillment.",
+                "correlation_id": correlation_id,
+            }
+        )
+        return 202, body, order_id
+
+    _, response_body, replayed = execute_idempotent(
         db=db,
-        idempotency_key=idempotency_key,
+        idempotency_key=normalized_key,
+        payload=payload,
+        work_fn=_enqueue_work,
     )
+    accepted = json.loads(response_body)
+    if not replayed:
+        process_order_async_task.delay(
+            order_id=accepted["order_id"],
+            simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
+            correlation_id=accepted.get("correlation_id"),
+        )
+    return accepted
 
 
 @router.post("/process", response_model=OrderState)
@@ -140,23 +241,59 @@ def process_order(
     background_tasks: BackgroundTasks,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """
-    Primary endpoint: submits an order to the 5-Agent Multi-Agent Fulfillment Pipeline.
-    Requires `Idempotency-Key` header to prevent duplicate reservations on client retries.
-    """
+    """Synchronous order execution endpoint requiring `Idempotency-Key`."""
     return _execute_order_submission(
         request=request,
         background_tasks=background_tasks,
         db=db,
         idempotency_key=idempotency_key,
+        current_user=current_user,
     )
 
 
 @router.get("", response_model=List[OrderSummaryResponse])
-def get_orders(db: Session = Depends(get_db)):
-    """List all orders in the system with their status and totals."""
-    orders = db.query(Order).order_by(Order.created_at.desc()).all()
+def get_orders(
+    response: Response = cast(Response, None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    sort_by: Literal["created_at", "total_amount", "status", "fraud_score"] = Query(default="created_at"),
+    sort_order: Literal["asc", "desc"] = Query(default="desc"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List orders with pagination, status filtering, sorting, and customer-level RBAC."""
+    # Support direct Python invocation in unit tests where Query defaults become Query objects
+    limit_val = limit if isinstance(limit, int) else 50
+    offset_val = offset if isinstance(offset, int) else 0
+    status_val = status_filter if isinstance(status_filter, str) and status_filter.strip() else None
+    sort_by_val = sort_by if isinstance(sort_by, str) else "created_at"
+    sort_order_val = sort_order if isinstance(sort_order, str) else "desc"
+
+    query = db.query(Order)
+    if isinstance(current_user, User) and current_user.role == "customer":
+        query = query.filter(Order.customer_id == current_user.customer_id)
+    if status_val:
+        query = query.filter(Order.status == status_val.strip().upper())
+
+    total_count = query.with_entities(func.count(Order.id)).scalar() or 0
+    sort_column_map = {
+        "created_at": Order.created_at,
+        "total_amount": Order.total_amount,
+        "status": Order.status,
+        "fraud_score": Order.fraud_score,
+    }
+    sort_col = sort_column_map.get(sort_by_val, Order.created_at)
+    order_clause = sort_col.asc() if sort_order_val.lower() == "asc" else sort_col.desc()
+    orders = query.order_by(order_clause).offset(offset_val).limit(limit_val).all()
+
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total_count)
+        response.headers["X-Limit"] = str(limit_val)
+        response.headers["X-Offset"] = str(offset_val)
+
     results = []
     for o in orders:
         c_name = o.customer.name if o.customer else None
@@ -179,8 +316,11 @@ def get_orders(db: Session = Depends(get_db)):
 
 
 @router.get("/queue/held")
-def get_held_orders(db: Session = Depends(get_db)):
-    """Retrieve orders currently held in the escalation review queue with full customer and fraud audit data."""
+def get_held_orders(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+):
+    """Retrieve orders currently held in the escalation review queue with customer and fraud audit data."""
     held_orders = (
         db.query(Order)
         .filter(Order.status.in_(["HELD", "HELD_FOR_REVIEW", "OUT_OF_STOCK"]))
@@ -230,11 +370,17 @@ def get_held_orders(db: Session = Depends(get_db)):
 
 
 @router.get("/{order_id}")
-def get_order_details(order_id: str, db: Session = Depends(get_db)):
-    """Retrieve full order details, items, agent execution logs, and shipment info."""
+def get_order_details(
+    order_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Retrieve full order details, items, agent logs, shipment, and event timeline."""
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+
+    _enforce_customer_order_ownership(current_user, order.customer_id)
 
     items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
     logs = db.query(AgentLog).filter(AgentLog.order_id == order_id).order_by(AgentLog.created_at.asc()).all()
@@ -246,6 +392,7 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
         "order_id": order.id,
         "customer_id": order.customer_id,
         "status": order.status,
+        "retry_count": order.retry_count,
         "shipping_address": order.shipping_address,
         "billing_address": order.billing_address,
         "payment_method": order.payment_method,
@@ -313,43 +460,59 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
             }
             for e in events
         ],
-        "notification_draft": (
-            {
-                "channel": "EMAIL_AND_SMS",
-                "recipient_email": order.customer.email if order.customer else "customer@example.com",
-                "subject": f"Order Update: {order.id} ({order.status})",
-                "body": (
-                    f"Dear {order.customer.name if order.customer else 'Valued Customer'},\n\n"
-                    f"Your order {order.id} is {order.status}."
-                    + (
-                        f" Carrier: {shipment.carrier}, Tracking: {order.tracking_id}."
-                        if order.tracking_id and shipment
-                        else f" Tracking: {order.tracking_id}."
-                        if order.tracking_id
-                        else f" Notice: {order.hold_reason or 'Order currently held for processing.'}"
-                    )
-                ),
-                "sms_summary": f"Order {order.id} is {order.status}."
-                + (f" Tracking: {order.tracking_id}" if order.tracking_id else ""),
-                "status": "DRAFTED",
-                "intent": "CONFIRMED"
-                if order.status == "DISPATCHED"
-                else ("HELD_FRAUD" if (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
-            }
-        ),
+        "notification_draft": {
+            "channel": "EMAIL_AND_SMS",
+            "recipient_email": order.customer.email if order.customer else "customer@example.com",
+            "subject": f"Order Update: {order.id} ({order.status})",
+            "body": (
+                f"Dear {order.customer.name if order.customer else 'Valued Customer'},\n\n"
+                f"Your order {order.id} is {order.status}."
+                + (
+                    f" Carrier: {shipment.carrier}, Tracking: {order.tracking_id}."
+                    if order.tracking_id and shipment
+                    else f" Tracking: {order.tracking_id}."
+                    if order.tracking_id
+                    else f" Notice: {order.hold_reason or 'Order currently held for processing.'}"
+                )
+            ),
+            "sms_summary": f"Order {order.id} is {order.status}."
+            + (f" Tracking: {order.tracking_id}" if order.tracking_id else ""),
+            "status": "DRAFTED",
+            "intent": "CONFIRMED"
+            if order.status == "DISPATCHED"
+            else ("HELD_FRAUD" if (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
+        },
     }
 
 
 @router.get("/runs/logs")
-def get_execution_run_logs(limit: int = 50):
-    """Retrieve recent append-only execution log records."""
-    from backend.app.services.run_logger import AppendOnlyRunLogger
-
-    return AppendOnlyRunLogger.read_recent_runs(limit=limit)
+def get_execution_run_logs(
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+):
+    """Retrieve recent order execution run summaries from the database."""
+    limit_val = max(1, min(200, limit if isinstance(limit, int) else 50))
+    orders = db.query(Order).order_by(Order.created_at.desc()).limit(limit_val).all()
+    return [
+        {
+            "order_id": o.id,
+            "customer_id": o.customer_id,
+            "status": o.status,
+            "total_amount": float(o.total_amount or 0.0),
+            "fraud_score": float(o.fraud_score or 0.0),
+            "tracking_id": o.tracking_id,
+            "created_at": o.created_at.isoformat() if o.created_at else None,
+        }
+        for o in orders
+    ]
 
 
 @router.post("/cleanup-expired-reservations")
-def cleanup_expired_reservations(db: Session = Depends(get_db)):
+def cleanup_expired_reservations(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+):
     """Release expired RESERVED inventory holds and mark incomplete orders FAILED."""
     released = InventoryService.release_expired_reservations(db)
     return {"released_reservations": released}
@@ -361,82 +524,28 @@ def override_held_order(
     background_tasks: BackgroundTasks,
     auditor_notes: str = "Auditor manual verification passed",
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
 ):
-    """Human auditor overrides a held order and resumes fulfillment through pricing and dispatch."""
-    order = db.query(Order).filter(Order.id == order_id).first()
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-    if order.status not in ("HELD", "HELD_FOR_REVIEW"):
-        raise HTTPException(status_code=400, detail=f"Order is not in HELD status (current: {order.status})")
-
-    items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
-    items_state = []
-    for i in items:
-        prod = resolve_product_by_sku(db, i.sku)
-        resolved_id = (
-            i.product_id if i.product_id and i.product_id not in ("PENDING", "UNKNOWN") else (prod.id if prod else None)
-        )
-        if not resolved_id:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Cannot override order {order_id}: item '{i.sku}' has no valid catalog product reference.",
-            )
-        unit_price = (
-            quantize_currency(Decimal(str(prod.price)))
-            if prod and prod.price
-            else quantize_currency(Decimal(str(i.unit_price)))
-        )
-        total_price = quantize_currency(unit_price * Decimal(str(i.quantity)))
-        items_state.append(
-            OrderItemState(
-                product_id=resolved_id,
-                sku=i.sku,
-                name=i.product_name,
-                quantity=i.quantity,
-                unit_price=unit_price,
-                total_price=total_price,
-            )
-        )
-
-    order_state = OrderState(
-        order_id=order.id,
-        customer_id=order.customer_id,
-        items=items_state,
-        shipping_address=AddressState(
-            street=order.shipping_address,
-            city="City",
-            state="State",
-            postal_code="00000",
-            country="USA",
-        ),
-        payment_information=PaymentState(payment_method=order.payment_method, payment_status="AUTHORIZED"),
-        validation_status="PASSED",
-        inventory_status="RESERVED",
-        fraud_status="OVERRIDDEN_BY_AUDITOR",
-    )
-
-    # Run remaining stages: Pricing & Dispatch
-    orchestrator.pricing_agent.calculate_pricing(order_state, db)
+    """Human auditor overrides a held order, re-reserves stock safely, and resumes fulfillment."""
     try:
-        transition_order_status(
-            db,
-            order,
-            OrderStatus.PRICED,
-            actor="ComplianceAuditor",
-            reason=f"Hold overridden: {auditor_notes}",
+        order_state = orchestrator.resume_from_approved_hold(
+            db=db,
+            order_id=order_id,
+            actor=current_user.email if isinstance(current_user, User) else "ComplianceAuditor",
+            notes=auditor_notes,
         )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except InvalidOrderTransitionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    orchestrator.dispatch_coordinator.coordinate_dispatch(order_state, db)
-    orchestrator._finalize_dispatched_order(order_state, db, order)
 
-    # Broadcast update
     background_tasks.add_task(
         broadcast_order_event,
         "ORDER_OVERRIDDEN",
-        {"order_id": order.id, "status": "DISPATCHED", "tracking_id": order_state.tracking_id},
+        {"order_id": order_id, "status": "DISPATCHED", "tracking_id": order_state.tracking_id},
     )
-
     return {"message": "Order successfully released from hold and dispatched.", "order_state": order_state}
 
 
@@ -446,39 +555,37 @@ def reject_held_order(
     background_tasks: BackgroundTasks,
     rejection_reason: str = "Rejected by compliance auditor due to fraudulent pattern",
     db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
 ):
-    """Human auditor rejects a held order permanently, marks it CANCELLED, and releases any inventory."""
+    """Human auditor rejects a held order permanently, marks it REJECTED_FRAUD, and releases inventory."""
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
+    actor = current_user.email if isinstance(current_user, User) else "ComplianceAuditor"
     try:
         transition_order_status(
             db,
             order,
             OrderStatus.REJECTED_FRAUD,
-            actor="ComplianceAuditor",
+            actor=actor,
             reason=f"Auditor Rejection: {rejection_reason}",
         )
     except InvalidOrderTransitionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     order.hold_reason = f"Auditor Rejection: {rejection_reason}"
-
-    # Release any reservations idempotently
     InventoryService.release_reservations(db, order_id)
 
-    # Update fraud review decision
     review = db.query(FraudReview).filter(FraudReview.order_id == order_id).first()
     if review:
         review.decision = "REJECTED_AUDITOR"
+        review.reviewed_by = actor
 
     db.commit()
 
-    # Broadcast update
     background_tasks.add_task(
         broadcast_order_event,
         "ORDER_REJECTED",
         {"order_id": order.id, "status": "REJECTED_FRAUD", "reason": rejection_reason},
     )
-
     return {"message": f"Order {order_id} rejected and cancelled.", "status": "REJECTED_FRAUD"}

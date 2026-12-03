@@ -1,30 +1,45 @@
+"""FastAPI application entrypoint with security middleware, observability, and health probes."""
+
+from __future__ import annotations
+
 import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.api.agents import router as agents_router
+from backend.app.api.auth import router as auth_router
 from backend.app.api.customers import router as customers_router
 from backend.app.api.dashboard import router as dashboard_router
+from backend.app.api.fraud_review import router as fraud_review_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
 from backend.app.api.websocket import router as websocket_router
 from backend.app.config import settings
 from backend.app.database import SessionLocal, get_db, init_db
+from backend.app.observability.logging import configure_json_logging
+from backend.app.observability.metrics import (
+    refresh_database_gauges,
+    render_prometheus_metrics,
+)
+from backend.app.security.middleware import (
+    CorrelationIdMiddleware,
+    RateLimitMiddleware,
+    RequestSizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 from backend.app.services.inventory_service import InventoryService
 from backend.app.services.seed_data import seed_database
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
-logger = logging.getLogger("ecommerce")
+configure_json_logging(logging.INFO)
+logger = logging.getLogger("orderflow.api")
 
-
-BUILD_VERSION = "v2.2.0-catalog-invariants"  # Render deploy verification tag
+BUILD_VERSION = "v3.0.0-async-auth-ai"
 
 
 async def _reservation_reaper_loop() -> None:
@@ -36,27 +51,25 @@ async def _reservation_reaper_loop() -> None:
         try:
             released = InventoryService.release_expired_reservations(db)
             if released > 0:
-                logger.info("TTL reaper released %s expired inventory reservation(s).", released)
+                logger.info("TTL reaper released expired reservations", extra={"released": released})
         except Exception as exc:
-            logger.warning("Reservation TTL reaper error: %s", exc)
+            logger.warning("Reservation TTL reaper error", extra={"error": str(exc)})
         finally:
             db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application startup & shutdown events."""
-    logger.info("=" * 60)
-    logger.info(f"BUILD VERSION: {BUILD_VERSION}")
-    logger.info("=" * 60)
-    logger.info("Initializing database and tables...")
+    """Validate production config, initialize database, seed baseline data, and run reaper."""
+    settings.validate_production_secrets()
+    logger.info("Starting OrderFlow API", extra={"build_version": BUILD_VERSION, "env": settings.APP_ENV})
     init_db()
 
-    # Auto-seed sample products and customer memory if empty
     db = SessionLocal()
     try:
         seed_database(db)
-        logger.info("Database verified and seeded.")
+        refresh_database_gauges(db)
+        logger.info("Database verified and seeded")
     finally:
         db.close()
 
@@ -69,17 +82,16 @@ async def lifespan(app: FastAPI):
             await reaper_task
         except asyncio.CancelledError:
             pass
-    logger.info("Application shutting down.")
+    logger.info("OrderFlow API shutdown complete")
 
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="Multi-Agent Order Fulfillment Orchestrator built on Microsoft Agent Framework.",
-    version="1.0.0",
+    description="Multi-Agent Order Fulfillment Orchestrator with Async Workers, Outbox, RBAC & Safe LLM.",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
-# CORS Middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -87,8 +99,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestSizeLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 
-# Register API Routers
+app.include_router(auth_router)
+app.include_router(fraud_review_router)
 app.include_router(orders_router)
 app.include_router(products_router)
 app.include_router(customers_router)
@@ -99,25 +116,66 @@ app.include_router(websocket_router)
 
 @app.get("/health")
 @app.get("/api/health")
-def health_check(db: Session = Depends(get_db)):
-    """Health check endpoint that verifies API and database responsiveness."""
+def health_check():
+    """Fast liveness probe reporting application responsiveness."""
     return {
         "status": "HEALTHY",
         "app_name": settings.APP_NAME,
         "build_version": BUILD_VERSION,
-        "database": "CONNECTED",
         "environment": settings.APP_ENV,
     }
 
 
+@app.get("/ready")
+@app.get("/api/ready")
+def readiness_check(db: Session = Depends(get_db)):
+    """Readiness probe verifying database and Redis connectivity."""
+    db_ok = False
+    redis_ok = False
+
+    try:
+        db.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        db_ok = False
+
+    if settings.CELERY_TASK_ALWAYS_EAGER and settings.APP_ENV.lower() in {"test", "testing"}:
+        redis_ok = True
+    else:
+        try:
+            import redis
+
+            client = redis.Redis.from_url(settings.REDIS_URL, socket_timeout=1.0, socket_connect_timeout=1.0)
+            redis_ok = bool(client.ping())
+        except Exception:
+            redis_ok = False
+
+    status_code = 200 if (db_ok and redis_ok) else 503
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "READY" if status_code == 200 else "DEGRADED",
+            "checks": {
+                "database": "UP" if db_ok else "DOWN",
+                "redis": "UP" if redis_ok else "DOWN",
+            },
+        },
+    )
+
+
+@app.get("/metrics")
+def prometheus_metrics(db: Session = Depends(get_db)):
+    """Prometheus metrics exposition endpoint."""
+    try:
+        refresh_database_gauges(db)
+    except Exception:
+        pass
+    payload, content_type = render_prometheus_metrics()
+    return Response(content=payload, media_type=content_type)
+
+
 @app.post("/api/seed")
 def reseed_database(db: Session = Depends(get_db)):
-    """Reset / re-seed sample customers, products, and historical memory."""
+    """Reset / re-seed sample customers, products, and RBAC accounts idempotently."""
     seed_database(db)
-    return {"message": "Database successfully populated with baseline sample data."}
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run("backend.app.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)
+    return {"status": "SEEDED"}

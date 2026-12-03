@@ -64,6 +64,13 @@ def test_parallel_50_orders_against_10_stock_never_oversells():
     app.dependency_overrides[get_db] = override_get_db
     client = TestClient(app)
 
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"email": "admin@orderflow.local", "password": "AdminPassword123!"},
+    )
+    assert login_resp.status_code == 200
+    auth_token = login_resp.json()["access_token"]
+
     total_workers = 50
     barrier = threading.Barrier(total_workers)
 
@@ -86,9 +93,12 @@ def test_parallel_50_orders_against_10_stock_never_oversells():
         }
         barrier.wait(timeout=15)
         resp = client.post(
-            "/api/orders",
+            "/api/orders/process",
             json=payload,
-            headers={"Idempotency-Key": f"conc-{idx}-{uuid.uuid4().hex}"},
+            headers={
+                "Authorization": f"Bearer {auth_token}",
+                "Idempotency-Key": f"conc-{idx}-{uuid.uuid4().hex}",
+            },
         )
         return resp.status_code, resp.json()
 

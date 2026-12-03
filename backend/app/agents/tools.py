@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from agent_framework import tool
 
 from backend.app.config import settings
+from backend.app.llm.client import get_llm_client
 from backend.app.models.customer import Customer
 from backend.app.models.fraud import FraudReview
 from backend.app.models.inventory import InventoryReservation
@@ -389,9 +390,17 @@ def calculate_fraud_risk_score(
 
     # Contextual Explanation
     if tier == "HIGH":
+        llm_explanation = get_llm_client().generate_fraud_explanation(
+            order_id=order_state.order_id,
+            risk_score=int(round(final_score)),
+            decision="HOLD",
+            flags=risk_factors,
+            verified_total=order_state.final_amount or order_state.subtotal or Decimal("0.00"),
+            customer_notes=order_state.hold_reason or "",
+        )
         explanation = (
             f"HIGH-RISK ANOMALY DETECTED (Score {final_score}/100 >= {settings.FRAUD_HIGH_THRESHOLD}): "
-            f"Order halted and escalated to human review queue. Triggers: {'; '.join(risk_factors)}. "
+            f"{llm_explanation.summary} Recommended action: {llm_explanation.recommended_auditor_action}. "
             f"Atomic inventory reservations have been released."
         )
     elif tier == "MEDIUM":
@@ -714,6 +723,19 @@ def draft_customer_notification(order_state: OrderState) -> NotificationDraft:
         )
         sms = f"Unable to process order {order_id}. Please check your payment details or address: {order_state.hold_reason}."
         intent = "HELD_VALIDATION"
+
+    if settings.ENABLE_LLM_REASONING:
+        verified_total = order_state.final_amount or order_state.subtotal or Decimal("0.00")
+        llm_draft = get_llm_client().generate_notification_draft(
+            order_id=order_id,
+            status=intent,
+            verified_total=verified_total,
+            customer_name=customer_name,
+            hold_reason=order_state.hold_reason,
+        )
+        body = llm_draft.body
+        if intent != "CONFIRMED":
+            subject = llm_draft.subject
 
     return NotificationDraft(
         channel="EMAIL_AND_SMS",

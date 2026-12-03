@@ -1,5 +1,6 @@
 import datetime
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, Dict, List
 
 from sqlalchemy.orm import Session
@@ -7,6 +8,13 @@ from sqlalchemy.orm import Session
 from backend.app.models.customer import Customer
 from backend.app.models.order import OrderHistory
 from backend.app.models.product import Product
+from backend.app.models.user import User
+from backend.app.security.auth import hash_password
+
+
+@lru_cache(maxsize=8)
+def _cached_demo_password_hash(plain_password: str) -> str:
+    return hash_password(plain_password)
 
 
 def seed_database(db: Session) -> None:
@@ -242,4 +250,46 @@ def seed_database(db: Session) -> None:
     for h in history_records:
         if not db.query(OrderHistory).filter(OrderHistory.id == h.id).first():
             db.add(h)
+
+    # 4. Seed baseline RBAC accounts idempotently (dev/demo logins)
+    baseline_users: List[Dict[str, Any]] = [
+        {
+            "id": "USER-ADMIN-001",
+            "email": "admin@orderflow.local",
+            "full_name": "OrderFlow Administrator",
+            "role": "admin",
+            "customer_id": None,
+            "password": "AdminPassword123!",
+        },
+        {
+            "id": "USER-AUDITOR-001",
+            "email": "auditor@orderflow.local",
+            "full_name": "Fraud Risk Auditor",
+            "role": "fraud_auditor",
+            "customer_id": None,
+            "password": "AuditorPassword123!",
+        },
+        {
+            "id": "USER-CUST-001",
+            "email": "customer@orderflow.local",
+            "full_name": "Alice Mercer",
+            "role": "customer",
+            "customer_id": "CUST-001",
+            "password": "CustomerPassword123!",
+        },
+    ]
+    for user_def in baseline_users:
+        existing_user = db.query(User).filter(User.email == user_def["email"]).first()
+        if existing_user is None:
+            db.add(
+                User(
+                    id=user_def["id"],
+                    email=user_def["email"],
+                    full_name=user_def["full_name"],
+                    hashed_password=_cached_demo_password_hash(user_def["password"]),
+                    role=user_def["role"],
+                    customer_id=user_def["customer_id"],
+                    is_active=True,
+                )
+            )
     db.commit()

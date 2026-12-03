@@ -4,8 +4,10 @@ from backend.app.models.fraud import FraudReview
 from backend.app.models.idempotency import IdempotencyRecord
 from backend.app.models.inventory import InventoryReservation
 from backend.app.models.order import Order, OrderEvent, OrderHistory, OrderItem
+from backend.app.models.outbox import DeliveredNotification, OutboxEvent
 from backend.app.models.product import Product
 from backend.app.models.shipment import Shipment
+from backend.app.models.user import User
 
 __all__ = [
     "Customer",
@@ -19,4 +21,7 @@ __all__ = [
     "Shipment",
     "AgentLog",
     "IdempotencyRecord",
+    "OutboxEvent",
+    "DeliveredNotification",
+    "User",
 ]

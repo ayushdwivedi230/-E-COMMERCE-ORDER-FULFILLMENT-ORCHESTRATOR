@@ -17,21 +17,66 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  redis:
+    image: redis:7-alpine
+    container_name: ecommerce_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: ecommerce_backend
+    container_name: ecommerce_api
     restart: always
     environment:
-      APP_ENV: production
+      APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/ecommerce_db
-      CORS_ORIGINS: "*"
+      REDIS_URL: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "false"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-docker-dev-secret-key-min-32-chars-ok}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      ENABLE_LLM_REASONING: ${ENABLE_LLM_REASONING:-true}
     command: ["sh", "-c", "alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port 8000"]
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/ready')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: ecommerce_worker
+    restart: always
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/ecommerce_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "false"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-docker-dev-secret-key-min-32-chars-ok}
+      LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+      ENABLE_LLM_REASONING: ${ENABLE_LLM_REASONING:-true}
+    command: ["celery", "-A", "backend.app.worker.celery_app", "worker", "-B", "--loglevel=info", "--concurrency=2"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   frontend:
@@ -43,7 +88,32 @@ services:
     ports:
       - "5173:80"
     depends_on:
-      - backend
+      - api
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: ecommerce_prometheus
+    profiles: ["monitoring"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: ecommerce_grafana
+    profiles: ["monitoring"]
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    volumes:
+      - ./ops/grafana/dashboard.json:/var/lib/grafana/dashboards/orderflow.json:ro
+    depends_on:
+      - prometheus
 
 volumes:
   postgres_data:
