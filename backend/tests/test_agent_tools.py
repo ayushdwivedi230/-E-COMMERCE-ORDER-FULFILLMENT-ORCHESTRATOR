@@ -33,12 +33,27 @@ from backend.app.agents.tools import (
     validate_customer_standing,
     validate_shipping_and_payment,
 )
+from backend.app.models.order import Order
 from backend.app.schemas.order_state import (
     AddressState,
     OrderItemState,
     OrderState,
     PaymentState,
 )
+
+
+def _create_parent_order(db_session, order_id: str, customer_id: str = "CUST-001") -> None:
+    db_session.add(
+        Order(
+            id=order_id,
+            customer_id=customer_id,
+            status="PROCESSING",
+            shipping_address="742 Evergreen Terrace, Springfield, OR 97477, USA",
+            payment_method="CREDIT_CARD",
+        )
+    )
+    db_session.commit()
+
 
 # ==============================================================================
 # VALIDATION AGENT TOOLS TESTS
@@ -122,6 +137,7 @@ def test_tool_check_stock_availability_shortage(db_session):
 def test_tool_reserve_and_release_stock_atomic(db_session):
     """Tool 2 & 3: Verify atomic reservation deduction and subsequent rollback release."""
     order_id = "TEST-TOOL-RES-01"
+    _create_parent_order(db_session, order_id)
     items = [OrderItemState(product_id="P1", sku="KB-MECH-RGB", name="Keyboard", quantity=2)]
 
     # Reserve
@@ -174,6 +190,7 @@ def test_tool_calculate_fraud_risk_score():
 
 def test_tool_persist_fraud_review(db_session):
     """Tool 3: Verify fraud review entity persistence."""
+    _create_parent_order(db_session, "TEST-FRD-REC-01")
     res = persist_fraud_review(
         db=db_session,
         order_id="TEST-FRD-REC-01",
@@ -252,6 +269,7 @@ def test_tool_generate_tracking_and_manifest():
 
 def test_tool_create_shipment_record(db_session):
     """Tool 3: Verify database shipment record creation."""
+    _create_parent_order(db_session, "TEST-SHIP-01")
     now_utc = datetime.now(timezone.utc)
     res = create_shipment_record(
         db=db_session,

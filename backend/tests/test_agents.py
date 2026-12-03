@@ -5,8 +5,22 @@ from backend.app.agents.fraud_check_agent import FraudCheckAgent
 from backend.app.agents.inventory_agent import InventoryAgent
 from backend.app.agents.pricing_agent import PricingAgent
 from backend.app.agents.validation_agent import ValidationAgent
+from backend.app.models.order import Order
 from backend.app.models.product import Product
 from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
+
+
+def _create_parent_order(db_session, order_id: str, customer_id: str = "CUST-001") -> None:
+    db_session.add(
+        Order(
+            id=order_id,
+            customer_id=customer_id,
+            status="PROCESSING",
+            shipping_address="742 Evergreen Terrace, Springfield, OR 97477, USA",
+            payment_method="CREDIT_CARD",
+        )
+    )
+    db_session.commit()
 
 
 def make_sample_state(
@@ -70,6 +84,7 @@ def test_validation_agent_invalid_sku(db_session):
 def test_inventory_agent_reservation(db_session):
     agent = InventoryAgent()
     state = make_sample_state(qty=2)
+    _create_parent_order(db_session, state.order_id, state.customer_id)
     state.validation_status = "PASSED"
 
     initial_stock = db_session.query(Product).filter(Product.sku == "KB-MECH-RGB").first().stock_quantity
@@ -98,6 +113,7 @@ def test_inventory_agent_substitute_recommendation(db_session):
 def test_fraud_check_agent_low_risk(db_session):
     agent = FraudCheckAgent()
     state = make_sample_state(customer_id="CUST-001")
+    _create_parent_order(db_session, state.order_id, state.customer_id)
     state.inventory_status = "RESERVED"
 
     cleared = agent.evaluate_fraud(state, db_session)
@@ -111,6 +127,7 @@ def test_fraud_check_agent_high_risk_escalation(db_session):
     agent = FraudCheckAgent()
     # CUST-003 has multiple prior chargebacks
     state = make_sample_state(customer_id="CUST-003")
+    _create_parent_order(db_session, state.order_id, state.customer_id)
     state.inventory_status = "RESERVED"
 
     cleared = agent.evaluate_fraud(state, db_session, simulated_failed_attempts=2)
@@ -142,6 +159,7 @@ def test_pricing_agent_deterministic_calculations(db_session):
 def test_dispatch_coordinator(db_session):
     agent = DispatchCoordinator()
     state = make_sample_state()
+    _create_parent_order(db_session, state.order_id, state.customer_id)
     state.validation_status = "PASSED"
     state.inventory_status = "RESERVED"
     state.fraud_status = "LOW_RISK"
