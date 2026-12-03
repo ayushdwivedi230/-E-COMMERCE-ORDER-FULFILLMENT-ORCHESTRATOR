@@ -1,9 +1,10 @@
-import time
+from typing import Any, Dict
+
 import agent_framework
-from typing import List, Dict, Any
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.orm import Session
+
 from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
@@ -36,13 +37,21 @@ def get_agents_info():
         "framework_version": getattr(agent_framework, "__version__", "1.26.0"),
         "agents": [
             _format_agent_entry(orchestrator.validation_agent, "Agent 1: Structural & Business Validation"),
-            _format_agent_entry(orchestrator.inventory_agent, "Agent 2: Atomic Inventory Reservation & Stock Intelligence"),
-            _format_agent_entry(orchestrator.fraud_agent, "Agent 3: Deterministic Risk Scoring & Contextual AI Analysis"),
+            _format_agent_entry(
+                orchestrator.inventory_agent, "Agent 2: Atomic Inventory Reservation & Stock Intelligence"
+            ),
+            _format_agent_entry(
+                orchestrator.fraud_agent, "Agent 3: Deterministic Risk Scoring & Contextual AI Analysis"
+            ),
             _format_agent_entry(orchestrator.pricing_agent, "Agent 4: Deterministic Financial Decimal Arithmetic"),
-            _format_agent_entry(orchestrator.dispatch_coordinator, "Agent 5: Courier Simulation, Tracking Generation & Dispatch"),
+            _format_agent_entry(
+                orchestrator.dispatch_coordinator, "Agent 5: Courier Simulation, Tracking Generation & Dispatch"
+            ),
         ],
         "extension_agents": [
-            _format_agent_entry(orchestrator.notification_agent, "Agent 6: Multi-Channel Customer Notification Drafting"),
+            _format_agent_entry(
+                orchestrator.notification_agent, "Agent 6: Multi-Channel Customer Notification Drafting"
+            ),
         ],
     }
 
@@ -58,41 +67,41 @@ def get_agents_telemetry(db: Session = Depends(get_db)):
         "DispatchCoordinator",
     ]
 
-    telemetry = []
+    telemetry: list[Dict[str, Any]] = []
     for name in agent_names:
         total = db.query(AgentLog).filter(AgentLog.agent_name == name).count()
         successes = db.query(AgentLog).filter(AgentLog.agent_name == name, AgentLog.status == "SUCCESS").count()
-        held_or_warn = db.query(AgentLog).filter(AgentLog.agent_name == name, AgentLog.status.in_(["HELD", "WARNING"])).count()
+        held_or_warn = (
+            db.query(AgentLog).filter(AgentLog.agent_name == name, AgentLog.status.in_(["HELD", "WARNING"])).count()
+        )
         failures = db.query(AgentLog).filter(AgentLog.agent_name == name, AgentLog.status == "FAILED").count()
         avg_lat = db.query(func.avg(AgentLog.execution_time_ms)).filter(AgentLog.agent_name == name).scalar()
 
         recent_logs = (
-            db.query(AgentLog)
-            .filter(AgentLog.agent_name == name)
-            .order_by(AgentLog.created_at.desc())
-            .limit(5)
-            .all()
+            db.query(AgentLog).filter(AgentLog.agent_name == name).order_by(AgentLog.created_at.desc()).limit(5).all()
         )
 
-        telemetry.append({
-            "agent_name": name,
-            "total_executions": total,
-            "successful_executions": successes,
-            "held_or_warning_executions": held_or_warn,
-            "failed_executions": failures,
-            "average_latency_ms": round(float(avg_lat or 0.0), 1),
-            "status": "OPERATIONAL" if failures == 0 else "WARNING",
-            "recent_events": [
-                {
-                    "order_id": l.order_id,
-                    "action": l.action,
-                    "status": l.status,
-                    "message": l.output_data,
-                    "execution_time_ms": l.execution_time_ms,
-                    "timestamp": l.created_at.isoformat() if l.created_at else None,
-                }
-                for l in recent_logs
-            ],
-        })
+        telemetry.append(
+            {
+                "agent_name": name,
+                "total_executions": total,
+                "successful_executions": successes,
+                "held_or_warning_executions": held_or_warn,
+                "failed_executions": failures,
+                "average_latency_ms": round(float(avg_lat or 0.0), 1),
+                "status": "OPERATIONAL" if failures == 0 else "WARNING",
+                "recent_events": [
+                    {
+                        "order_id": log_entry.order_id,
+                        "action": log_entry.action,
+                        "status": log_entry.status,
+                        "message": log_entry.output_data,
+                        "execution_time_ms": log_entry.execution_time_ms,
+                        "timestamp": log_entry.created_at.isoformat() if log_entry.created_at else None,
+                    }
+                    for log_entry in recent_logs
+                ],
+            }
+        )
 
     return {"agents": telemetry}

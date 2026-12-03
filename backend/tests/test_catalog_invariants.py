@@ -1,12 +1,13 @@
 from decimal import Decimal
+
 import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backend.app.database import Base
 from backend.app.api.orders import process_order
+from backend.app.database import Base
 from backend.app.models.customer import Customer
 from backend.app.models.order import Order, OrderItem
 from backend.app.models.product import Product
@@ -58,9 +59,7 @@ def test_exact_reproduction_kb_mech_rgb_resolves_to_prod_001(db_session: Session
     assert result.items[0].unit_price == Decimal("99.99")
     assert result.items[0].total_price == Decimal("99.99")
 
-    db_items = (
-        db_session.query(OrderItem).filter(OrderItem.order_id == result.order_id).all()
-    )
+    db_items = db_session.query(OrderItem).filter(OrderItem.order_id == result.order_id).all()
     assert len(db_items) == 1
     assert db_items[0].product_id == "PROD-001"
     assert db_items[0].sku == "KB-MECH-RGB"
@@ -184,9 +183,7 @@ def test_seed_does_not_duplicate_sku_with_different_id():
 
 
 @pytest.mark.parametrize("bad_id", [None, "", "PENDING", "UNKNOWN", "PROD-FAKE-999"])
-def test_placeholder_or_fabricated_product_ids_overwritten_for_valid_sku(
-    db_session: Session, bad_id
-):
+def test_placeholder_or_fabricated_product_ids_overwritten_for_valid_sku(db_session: Session, bad_id):
     """Any placeholder, null, or fabricated product_id is overwritten by real DB Product.id."""
     orchestrator = OrderFulfillmentOrchestrator()
     state = OrderState(
@@ -212,9 +209,7 @@ def test_placeholder_or_fabricated_product_ids_overwritten_for_valid_sku(
     assert result.items[0].unit_price == Decimal("99.99")
     assert result.items[0].total_price == Decimal("199.98")
 
-    db_items = (
-        db_session.query(OrderItem).filter(OrderItem.order_id == state.order_id).all()
-    )
+    db_items = db_session.query(OrderItem).filter(OrderItem.order_id == state.order_id).all()
     assert len(db_items) == 1
     assert db_items[0].product_id == "PROD-001"
     assert db_items[0].unit_price == Decimal("99.99")

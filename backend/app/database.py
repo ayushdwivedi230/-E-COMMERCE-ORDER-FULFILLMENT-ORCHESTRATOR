@@ -1,24 +1,28 @@
-import os
+import datetime
 import logging
-from typing import Generator
+import os
+from pathlib import Path
+from typing import Any, Dict, Generator
+
 from sqlalchemy import create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
 from backend.app.config import settings
 
 logger = logging.getLogger("ecommerce.database")
 
 db_url = settings.effective_database_url
 
-# Handle SQLite vs PostgreSQL engine arguments and Windows paths
-connect_args = {}
+# Handle SQLite vs PostgreSQL engine arguments and cross-platform relative paths
+connect_args: Dict[str, Any] = {}
 if db_url.startswith("sqlite"):
     connect_args["check_same_thread"] = False
     connect_args["timeout"] = 15
-    # Normalize Windows relative path to absolute URL
-    if "./" in db_url or not os.path.isabs(db_url.replace("sqlite:///", "")):
+    if db_url != "sqlite:///:memory:":
         raw_path = db_url.replace("sqlite:///./", "").replace("sqlite:///", "")
-        abs_path = os.path.abspath(raw_path).replace("\\", "/")
-        db_url = f"sqlite:///{abs_path}"
+        if "./" in db_url or not os.path.isabs(raw_path):
+            abs_path = Path(raw_path).resolve().as_posix()
+            db_url = f"sqlite:///{abs_path}"
 
 if db_url.startswith("postgresql://"):
     try:
@@ -26,22 +30,18 @@ if db_url.startswith("postgresql://"):
     except ImportError:
         db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-engine = create_engine(
-    db_url,
-    connect_args=connect_args,
-    echo=False,
-    pool_pre_ping=True
-)
+engine = create_engine(db_url, connect_args=connect_args, echo=False, pool_pre_ping=True)
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-import datetime
 
 def utc_now() -> datetime.datetime:
     """Return timezone-aware current UTC datetime."""
     return datetime.datetime.now(datetime.timezone.utc)
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    pass
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -55,14 +55,5 @@ def get_db() -> Generator[Session, None, None]:
 
 def init_db() -> None:
     """Create all tables defined in SQLAlchemy models."""
-    from backend.app.models import (
-        customer,
-        product,
-        order,
-        inventory,
-        fraud,
-        shipment,
-        agent_log
-    )
     Base.metadata.create_all(bind=engine)
     logger.info("Database tables initialized successfully.")

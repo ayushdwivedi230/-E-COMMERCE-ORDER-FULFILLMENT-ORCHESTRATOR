@@ -1,14 +1,15 @@
-import uuid
 import datetime
-from typing import List, Tuple, Optional
+import uuid
+from typing import List, Optional, Tuple
+
 from sqlalchemy.orm import Session
-from sqlalchemy import select
-from backend.app.models.product import Product
+
 from backend.app.models.inventory import InventoryReservation
+from backend.app.models.product import Product
 from backend.app.schemas.order_state import (
+    BackorderProposal,
     OrderItemState,
     SubstituteRecommendation,
-    BackorderProposal,
 )
 
 
@@ -44,11 +45,8 @@ class InventoryService:
                 for item in items:
                     # Select with lock if supported, otherwise standard select
                     product: Optional[Product] = (
-                        db.query(Product)
-                        .filter(Product.sku == item.sku)
-                        .with_for_update(nowait=False)
-                        .first()
-                        if db.bind.dialect.name == "postgresql"
+                        db.query(Product).filter(Product.sku == item.sku).with_for_update(nowait=False).first()
+                        if db.bind is not None and db.bind.dialect.name == "postgresql"
                         else db.query(Product).filter(Product.sku == item.sku).first()
                     )
 
@@ -93,10 +91,14 @@ class InventoryService:
                         f"Stock verification failed: {'; '.join(insufficient_items)}",
                     )
 
-                # 2. Second pass: All items available, commit atomic reservations
-                expires_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=reservation_timeout_minutes)
+                # 2. Second pass: All items available, stage atomic reservations in savepoint
+                expires_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+                    minutes=reservation_timeout_minutes
+                )
                 for item in items:
                     product = db.query(Product).filter(Product.sku == item.sku).first()
+                    if product is None:
+                        raise ValueError(f"SKU {item.sku} disappeared during reservation.")
                     product.stock_quantity -= item.quantity
 
                     reservation = InventoryReservation(
@@ -109,8 +111,10 @@ class InventoryService:
                     )
                     db.add(reservation)
 
-                db.commit()
-                return True, [], [], "All inventory items verified and atomically reserved."
+                db.flush()
+
+            db.commit()
+            return True, [], [], "All inventory items verified and atomically reserved."
 
         except Exception as e:
             db.rollback()

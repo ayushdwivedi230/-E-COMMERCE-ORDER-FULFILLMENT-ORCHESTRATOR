@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -76,12 +77,13 @@ class OrderState(BaseModel):
     Central shared state object passed across all five specialised agents
     in the multi-agent fulfillment pipeline.
     """
+
     order_id: str
     customer_id: str
     customer_name: Optional[str] = None
     customer_email: Optional[str] = None
     customer_phone: Optional[str] = None
-    
+
     # Items & Address
     items: List[OrderItemState]
     shipping_address: AddressState
@@ -90,10 +92,10 @@ class OrderState(BaseModel):
 
     # Five Agent Pipeline Statuses
     validation_status: str = "PENDING"  # PENDING, PASSED, FAILED
-    inventory_status: str = "PENDING"   # PENDING, RESERVED, INSUFFICIENT_STOCK, BACKORDER_PROPOSED
-    fraud_status: str = "PENDING"       # PENDING, LOW_RISK, MEDIUM_RISK, HIGH_RISK_HELD
-    pricing_status: str = "PENDING"     # PENDING, CALCULATED
-    dispatch_status: str = "PENDING"    # PENDING, CONFIRMED, DISPATCHED, HELD
+    inventory_status: str = "PENDING"  # PENDING, RESERVED, INSUFFICIENT_STOCK, BACKORDER_PROPOSED
+    fraud_status: str = "PENDING"  # PENDING, LOW_RISK, MEDIUM_RISK, HIGH_RISK_HELD
+    pricing_status: str = "PENDING"  # PENDING, CALCULATED
+    dispatch_status: str = "PENDING"  # PENDING, CONFIRMED, DISPATCHED, HELD
     notification_status: str = "PENDING"  # PENDING, DRAFTED, SKIPPED
 
     # Quantitative & Financial State (Deterministic Decimals)
@@ -129,9 +131,9 @@ class OrderState(BaseModel):
 
     def get_structured_output(self) -> Dict[str, Any]:
         """
-        Required output format from Prompt 4:
+        Return the structured fulfillment summary payload:
         - For successful orders: Confirmed order + final amount + shipping method + tracking ID.
-        - For suspicious orders: Held order + fraud score + explanation + review status.
+        - For suspicious or held orders: Held order + risk score + explanation + review status.
         """
         if self.is_successful:
             return {

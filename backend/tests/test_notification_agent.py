@@ -1,19 +1,19 @@
 """
-Unit Tests for NotificationAgent (Group Extension & Customer Communications Preview)
-CSE476 Agentic AI and Intelligent Automation
+Unit Tests for NotificationAgent (Customer Communications Preview)
 """
 
-import pytest
 from decimal import Decimal
+
+import pytest
+
+from backend.app.agents.notification_agent import NotificationAgent
 from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
     AddressState,
+    OrderItemState,
+    OrderState,
     PaymentState,
     SubstituteRecommendation,
-    BackorderProposal,
 )
-from backend.app.agents.notification_agent import NotificationAgent
 
 
 @pytest.fixture

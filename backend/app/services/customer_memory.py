@@ -1,8 +1,9 @@
 from decimal import Decimal
-from typing import Optional, List
+from typing import List, Optional
+
 from sqlalchemy.orm import Session
-from backend.app.models.order import OrderHistory, Order
-from backend.app.models.customer import Customer
+
+from backend.app.models.order import OrderHistory
 from backend.app.schemas.customer import CustomerHistoryStats, OrderHistoryEntry
 
 
@@ -70,16 +71,8 @@ class CustomerMemoryService:
                 successful_orders += 1
                 total_spent += Decimal(str(row.amount))
 
-        avg_order_value = (
-            total_spent / Decimal(str(successful_orders))
-            if successful_orders > 0
-            else Decimal("0.00")
-        )
-        suspicion_rate = (
-            float(suspicious_orders) / float(total_orders)
-            if total_orders > 0
-            else 0.0
-        )
+        avg_order_value = total_spent / Decimal(str(successful_orders)) if successful_orders > 0 else Decimal("0.00")
+        suspicion_rate = float(suspicious_orders) / float(total_orders) if total_orders > 0 else 0.0
 
         # Risk tier classification
         if suspicious_orders >= 2 or suspicion_rate >= 0.40 or failed_payment_attempts >= 3:

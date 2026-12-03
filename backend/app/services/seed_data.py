@@ -1,16 +1,19 @@
 import datetime
 from decimal import Decimal
+from typing import Any, Dict, List
+
 from sqlalchemy.orm import Session
+
 from backend.app.models.customer import Customer
-from backend.app.models.product import Product
 from backend.app.models.order import OrderHistory
+from backend.app.models.product import Product
 
 
 def seed_database(db: Session) -> None:
     """Seed the database with sample customers, products, and order history."""
 
     # 1. Seed / repair baseline Products individually without duplicating existing SKUs
-    baseline_products = [
+    baseline_products: List[Dict[str, Any]] = [
         {
             "id": "PROD-001",
             "sku": "KB-MECH-RGB",
@@ -79,11 +82,7 @@ def seed_database(db: Session) -> None:
         },
     ]
     for spec in baseline_products:
-        existing = (
-            db.query(Product)
-            .filter((Product.id == spec["id"]) | (Product.sku == spec["sku"]))
-            .first()
-        )
+        existing = db.query(Product).filter((Product.id == spec["id"]) | (Product.sku == spec["sku"])).first()
         if existing is None:
             db.add(Product(**spec))
             db.flush()
@@ -98,7 +97,7 @@ def seed_database(db: Session) -> None:
     db.commit()
 
     # 2. Seed / repair Customers individually without duplicating existing emails
-    baseline_customers = [
+    baseline_customers: List[Dict[str, Any]] = [
         {
             "id": "CUST-001",
             "name": "John Verified",
@@ -138,9 +137,7 @@ def seed_database(db: Session) -> None:
     ]
     for spec in baseline_customers:
         existing_cust = (
-            db.query(Customer)
-            .filter((Customer.id == spec["id"]) | (Customer.email == spec["email"]))
-            .first()
+            db.query(Customer).filter((Customer.id == spec["id"]) | (Customer.email == spec["email"])).first()
         )
         if existing_cust is None:
             db.add(Customer(**spec))
@@ -149,102 +146,99 @@ def seed_database(db: Session) -> None:
 
     # 3. Seed Order History for Customers if missing
     history_records = [
-            # CUST-001: Model Good Customer (high volume, 0 suspicious, clean record)
-            OrderHistory(
-                id="HIST-001",
-                customer_id="CUST-001",
-                order_id="ORD-PAST-101",
-                status="DELIVERED",
-                amount=Decimal("120.50"),
-                is_suspicious=False,
-                failed_payment_attempts=0,
-                notes="Delivered on time, standard ground.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=120),
-            ),
-            OrderHistory(
-                id="HIST-002",
-                customer_id="CUST-001",
-                order_id="ORD-PAST-102",
-                status="DELIVERED",
-                amount=Decimal("89.99"),
-                is_suspicious=False,
-                failed_payment_attempts=0,
-                notes="Delivered without incident.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90),
-            ),
-            OrderHistory(
-                id="HIST-003",
-                customer_id="CUST-001",
-                order_id="ORD-PAST-103",
-                status="DELIVERED",
-                amount=Decimal("245.00"),
-                is_suspicious=False,
-                failed_payment_attempts=0,
-                notes="Express delivery, repeat customer.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=35),
-            ),
-            OrderHistory(
-                id="HIST-004",
-                customer_id="CUST-001",
-                order_id="ORD-PAST-104",
-                status="DELIVERED",
-                amount=Decimal("150.00"),
-                is_suspicious=False,
-                failed_payment_attempts=0,
-                notes="Standard ground.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10),
-            ),
-
-            # CUST-002: Medium Risk Customer (1 suspicious dispute / chargeback)
-            OrderHistory(
-                id="HIST-005",
-                customer_id="CUST-002",
-                order_id="ORD-PAST-201",
-                status="DELIVERED",
-                amount=Decimal("75.00"),
-                is_suspicious=False,
-                failed_payment_attempts=0,
-                notes="Normal first purchase.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=60),
-            ),
-            OrderHistory(
-                id="HIST-006",
-                customer_id="CUST-002",
-                order_id="ORD-PAST-202",
-                status="CHARGEBACK",
-                amount=Decimal("380.00"),
-                is_suspicious=True,
-                failed_payment_attempts=1,
-                notes="Customer filed dispute stating card was misused.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=20),
-            ),
-
-            # CUST-003: High Risk / Fraud Profile (Multiple suspicious transactions & failed attempts)
-            OrderHistory(
-                id="HIST-007",
-                customer_id="CUST-003",
-                order_id="ORD-PAST-301",
-                status="SUSPICIOUS",
-                amount=Decimal("890.00"),
-                is_suspicious=True,
-                failed_payment_attempts=3,
-                notes="Rapid card retries with mismatched CVVs.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14),
-            ),
-            OrderHistory(
-                id="HIST-008",
-                customer_id="CUST-003",
-                order_id="ORD-PAST-302",
-                status="CHARGEBACK",
-                amount=Decimal("1250.00"),
-                is_suspicious=True,
-                failed_payment_attempts=2,
-                notes="Bank confirmed fraudulent stolen card transaction.",
-                created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5),
-            ),
-
-            # CUST-004: Brand New Customer (0 past orders)
-        ]
+        # CUST-001: Model Good Customer (high volume, 0 suspicious, clean record)
+        OrderHistory(
+            id="HIST-001",
+            customer_id="CUST-001",
+            order_id="ORD-PAST-101",
+            status="DELIVERED",
+            amount=Decimal("120.50"),
+            is_suspicious=False,
+            failed_payment_attempts=0,
+            notes="Delivered on time, standard ground.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=120),
+        ),
+        OrderHistory(
+            id="HIST-002",
+            customer_id="CUST-001",
+            order_id="ORD-PAST-102",
+            status="DELIVERED",
+            amount=Decimal("89.99"),
+            is_suspicious=False,
+            failed_payment_attempts=0,
+            notes="Delivered without incident.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90),
+        ),
+        OrderHistory(
+            id="HIST-003",
+            customer_id="CUST-001",
+            order_id="ORD-PAST-103",
+            status="DELIVERED",
+            amount=Decimal("245.00"),
+            is_suspicious=False,
+            failed_payment_attempts=0,
+            notes="Express delivery, repeat customer.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=35),
+        ),
+        OrderHistory(
+            id="HIST-004",
+            customer_id="CUST-001",
+            order_id="ORD-PAST-104",
+            status="DELIVERED",
+            amount=Decimal("150.00"),
+            is_suspicious=False,
+            failed_payment_attempts=0,
+            notes="Standard ground.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10),
+        ),
+        # CUST-002: Medium Risk Customer (1 suspicious dispute / chargeback)
+        OrderHistory(
+            id="HIST-005",
+            customer_id="CUST-002",
+            order_id="ORD-PAST-201",
+            status="DELIVERED",
+            amount=Decimal("75.00"),
+            is_suspicious=False,
+            failed_payment_attempts=0,
+            notes="Normal first purchase.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=60),
+        ),
+        OrderHistory(
+            id="HIST-006",
+            customer_id="CUST-002",
+            order_id="ORD-PAST-202",
+            status="CHARGEBACK",
+            amount=Decimal("380.00"),
+            is_suspicious=True,
+            failed_payment_attempts=1,
+            notes="Customer filed dispute stating card was misused.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=20),
+        ),
+        # CUST-003: High Risk / Fraud Profile (Multiple suspicious transactions & failed attempts)
+        OrderHistory(
+            id="HIST-007",
+            customer_id="CUST-003",
+            order_id="ORD-PAST-301",
+            status="SUSPICIOUS",
+            amount=Decimal("890.00"),
+            is_suspicious=True,
+            failed_payment_attempts=3,
+            notes="Rapid card retries with mismatched CVVs.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14),
+        ),
+        OrderHistory(
+            id="HIST-008",
+            customer_id="CUST-003",
+            order_id="ORD-PAST-302",
+            status="CHARGEBACK",
+            amount=Decimal("1250.00"),
+            is_suspicious=True,
+            failed_payment_attempts=2,
+            notes="Bank confirmed fraudulent stolen card transaction.",
+            created_at=datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5),
+        ),
+        # CUST-004: Brand New Customer (0 past orders)
+    ]
     for h in history_records:
         if not db.query(OrderHistory).filter(OrderHistory.id == h.id).first():
             db.add(h)

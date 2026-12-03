@@ -1,9 +1,8 @@
 from decimal import Decimal
-from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.schemas.order_state import OrderState, OrderItemState, AddressState, PaymentState
+
 from backend.app.models.order import Order
-from backend.app.models.product import Product
-from backend.app.models.inventory import InventoryReservation
+from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 from backend.app.services.customer_memory import CustomerMemoryService
 
 
@@ -42,7 +41,7 @@ def test_demo_1_successful_order(db_session):
     result = orchestrator.process_order_pipeline(state, db_session)
     output = result.get_structured_output()
 
-    # Verify Prompt 4 Output Requirements
+    # Verify structured output for confirmed order
     assert output["order_result"] == "CONFIRMED_AND_DISPATCHED"
     assert result.dispatch_status == "DISPATCHED"
     assert output["tracking_id"].startswith("TRK-")
@@ -94,9 +93,9 @@ def test_demo_2_invalid_order_stops_processing(db_session):
     # Validation agent must fail and stop immediately
     assert result.validation_status == "FAILED"
     assert result.inventory_status == "PENDING"  # Did not proceed to inventory
-    assert result.fraud_status == "PENDING"      # Did not proceed to fraud
-    assert result.pricing_status == "PENDING"    # Did not proceed to pricing
-    assert result.dispatch_status == "HELD"      # Did not dispatch
+    assert result.fraud_status == "PENDING"  # Did not proceed to fraud
+    assert result.pricing_status == "PENDING"  # Did not proceed to pricing
+    assert result.dispatch_status == "HELD"  # Did not dispatch
     assert result.tracking_id is None
     assert "Validation Failed" in result.hold_reason
 
@@ -143,7 +142,7 @@ def test_demo_3_high_risk_fraudulent_order_escalation(db_session):
     result = orchestrator.process_order_pipeline(state, db_session, simulated_failed_attempts=2)
     output = result.get_structured_output()
 
-    # Verify Prompt 4 Output Requirements for Suspicious Orders
+    # Verify structured output for suspicious orders
     assert output["order_result"] == "HELD_SUSPICIOUS_ORDER"
     assert output["status"] == "HELD"
     assert output["review_status"] == "HELD_ESCALATED"
@@ -151,7 +150,7 @@ def test_demo_3_high_risk_fraudulent_order_escalation(db_session):
     assert "explanation" in output
     assert "Fraud Escalation Hold" in output["hold_reason"]
     assert result.pricing_status == "PENDING"  # Must NOT proceed to pricing
-    assert result.dispatch_status == "HELD"    # Must NOT proceed to dispatch
+    assert result.dispatch_status == "HELD"  # Must NOT proceed to dispatch
     assert result.tracking_id is None
 
 

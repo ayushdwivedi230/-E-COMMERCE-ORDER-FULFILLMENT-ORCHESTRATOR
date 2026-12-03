@@ -1,13 +1,12 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, Field, ConfigDict
+
+from pydantic import BaseModel, ConfigDict, Field
+
 from backend.app.schemas.order_state import (
     AddressState,
     PaymentState,
-    OrderItemState,
-    OrderState,
-    AgentLogEntry,
 )
 
 

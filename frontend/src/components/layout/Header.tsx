@@ -59,7 +59,7 @@ export const Header: React.FC<HeaderProps> = ({
           subtitle: "Deep audit view with agent execution timeline, decimal pricing, and courier tracking",
         };
       default:
-        return { title: "Operations Console", subtitle: "E-Commerce Fulfillment System" };
+        return { title: "Operations Console", subtitle: "Order Fulfillment Orchestrator" };
     }
   };
 

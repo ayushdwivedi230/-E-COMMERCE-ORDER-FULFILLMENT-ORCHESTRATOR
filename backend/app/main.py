@@ -1,18 +1,19 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from backend.app.config import settings
-from backend.app.database import init_db, SessionLocal, get_db
-from backend.app.services.seed_data import seed_database
+from backend.app.api.agents import router as agents_router
+from backend.app.api.customers import router as customers_router
+from backend.app.api.dashboard import router as dashboard_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
-from backend.app.api.customers import router as customers_router
-from backend.app.api.agents import router as agents_router
-from backend.app.api.dashboard import router as dashboard_router
 from backend.app.api.websocket import router as websocket_router
+from backend.app.config import settings
+from backend.app.database import SessionLocal, get_db, init_db
+from backend.app.services.seed_data import seed_database
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,7 +33,7 @@ async def lifespan(app: FastAPI):
     logger.info("=" * 60)
     logger.info("Initializing database and tables...")
     init_db()
-    
+
     # Auto-seed sample products and customer memory if empty
     db = SessionLocal()
     try:
@@ -40,14 +41,14 @@ async def lifespan(app: FastAPI):
         logger.info("Database verified and seeded.")
     finally:
         db.close()
-        
+
     yield
     logger.info("Application shutting down.")
 
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="Multi-Agent E-Commerce Order Fulfillment Orchestrator built on Microsoft Agent Framework.",
+    description="Multi-Agent Order Fulfillment Orchestrator built on Microsoft Agent Framework.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -92,4 +93,5 @@ def reseed_database(db: Session = Depends(get_db)):
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run("backend.app.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

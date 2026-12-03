@@ -1,21 +1,28 @@
 import datetime
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey
-from sqlalchemy.orm import relationship
+from typing import TYPE_CHECKING
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from backend.app.database import Base, utc_now
+
+if TYPE_CHECKING:
+    from backend.app.models.order import Order
+    from backend.app.models.product import Product
 
 
 class InventoryReservation(Base):
     __tablename__ = "inventory_reservations"
 
-    id = Column(String(50), primary_key=True, index=True)
-    order_id = Column(String(50), ForeignKey("orders.id"), nullable=False, index=True)
-    product_id = Column(String(50), ForeignKey("products.id"), nullable=False, index=True)
-    quantity_reserved = Column(Integer, nullable=False)
-    status = Column(String(30), default="RESERVED", nullable=False)  # RESERVED, COMMITTED, RELEASED
-    expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=utc_now)
-    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+    id: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
+    order_id: Mapped[str] = mapped_column(String(50), ForeignKey("orders.id"), nullable=False, index=True)
+    product_id: Mapped[str] = mapped_column(String(50), ForeignKey("products.id"), nullable=False, index=True)
+    quantity_reserved: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="RESERVED", nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now, onupdate=utc_now)
 
     # Relationships
-    order = relationship("Order", back_populates="reservations")
-    product = relationship("Product", back_populates="reservations")
+    order: Mapped["Order"] = relationship("Order", back_populates="reservations")
+    product: Mapped["Product"] = relationship("Product", back_populates="reservations")

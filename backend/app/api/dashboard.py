@@ -1,12 +1,13 @@
-from typing import List, Dict, Any
-from decimal import Decimal
+from typing import Any, Dict
+
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.orm import Session
+
 from backend.app.database import get_db
-from backend.app.models.order import Order
-from backend.app.models.fraud import FraudReview
 from backend.app.models.agent_log import AgentLog
+from backend.app.models.fraud import FraudReview
+from backend.app.models.order import Order
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard Analytics"])
 
@@ -26,11 +27,7 @@ def get_dashboard_analytics(db: Session = Depends(get_db)) -> Dict[str, Any]:
     # 2. Revenue Calculations (Dispatched Orders)
     revenue_query = db.query(func.sum(Order.total_amount)).filter(Order.status == "DISPATCHED").scalar()
     total_revenue = float(revenue_query or 0.0)
-    avg_order_value = (
-        round(total_revenue / completed_orders, 2)
-        if completed_orders > 0
-        else 0.0
-    )
+    avg_order_value = round(total_revenue / completed_orders, 2) if completed_orders > 0 else 0.0
 
     # 3. Fraud Statistics
     total_reviews = db.query(FraudReview).count()
@@ -41,24 +38,19 @@ def get_dashboard_analytics(db: Session = Depends(get_db)) -> Dict[str, Any]:
     avg_fraud_score = round(float(avg_score_query or 0.0), 1)
 
     # 4. Recent Agent Activity Log Stream
-    recent_logs = (
-        db.query(AgentLog)
-        .order_by(AgentLog.created_at.desc())
-        .limit(10)
-        .all()
-    )
+    recent_logs = db.query(AgentLog).order_by(AgentLog.created_at.desc()).limit(10).all()
     activity_stream = [
         {
-            "id": l.id,
-            "order_id": l.order_id,
-            "agent_name": l.agent_name,
-            "action": l.action,
-            "status": l.status,
-            "message": l.output_data,
-            "execution_time_ms": l.execution_time_ms,
-            "timestamp": l.created_at.isoformat() if l.created_at else None,
+            "id": log_entry.id,
+            "order_id": log_entry.order_id,
+            "agent_name": log_entry.agent_name,
+            "action": log_entry.action,
+            "status": log_entry.status,
+            "message": log_entry.output_data,
+            "execution_time_ms": log_entry.execution_time_ms,
+            "timestamp": log_entry.created_at.isoformat() if log_entry.created_at else None,
         }
-        for l in recent_logs
+        for log_entry in recent_logs
     ]
 
     # 5. Order Status Distribution for Donut Chart
@@ -88,11 +80,7 @@ def get_dashboard_analytics(db: Session = Depends(get_db)) -> Dict[str, Any]:
             "medium_risk_count": medium_risk_count,
             "low_risk_count": low_risk_count,
             "average_fraud_score": avg_fraud_score,
-            "escalation_rate": (
-                round((high_risk_count / total_reviews) * 100, 1)
-                if total_reviews > 0
-                else 0.0
-            ),
+            "escalation_rate": (round((high_risk_count / total_reviews) * 100, 1) if total_reviews > 0 else 0.0),
         },
         "status_distribution": status_distribution,
         "risk_distribution": risk_distribution,

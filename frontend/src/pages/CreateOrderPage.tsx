@@ -68,7 +68,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
   const selectedProduct = products.find((p) => p.sku === selectedSku);
 
-  // 6 Required Test Demonstrations from Prompt 4
+  // Quick-fill preset fulfillment scenarios
   const applyScenario = (
     type: "success" | "invalid" | "fraud" | "inventory" | "verified_cust" | "suspicious_cust"
   ) => {
@@ -511,7 +511,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                 </div>
               </div>
 
-              {/* PROMPT 4 & 5 HIGHLIGHT CARD */}
+              {/* Fulfillment Output Summary Card */}
               {orderResult.dispatch_status === "DISPATCHED" ? (
                 <div className="mb-4 p-4 rounded-lg bg-emerald-950/40 border border-emerald-800/60 text-xs">
                   <div className="font-bold text-emerald-300 uppercase tracking-wide text-[11px] mb-2 flex items-center justify-between">

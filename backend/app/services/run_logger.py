@@ -1,9 +1,10 @@
-import os
 import json
-import uuid
 import logging
+import os
+import uuid
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Any, Dict
+
 from backend.app.schemas.order_state import OrderState
 
 logger = logging.getLogger("ecommerce.run_logger")
@@ -67,12 +68,8 @@ class AppendOnlyRunLogger:
                 ),
                 "total_steps": len(order_state.agent_execution_logs),
                 "total_tool_calls": len(tool_calls),
-                "agent_execution_logs": [
-                    log.model_dump() for log in order_state.agent_execution_logs
-                ],
-                "tool_execution_logs": [
-                    log.model_dump() for log in order_state.tool_execution_logs
-                ],
+                "agent_execution_logs": [log.model_dump() for log in order_state.agent_execution_logs],
+                "tool_execution_logs": [log.model_dump() for log in order_state.tool_execution_logs],
             }
 
             with open(cls.LOG_FILE, "a", encoding="utf-8") as f:

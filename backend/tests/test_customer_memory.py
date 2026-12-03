@@ -1,4 +1,5 @@
 from decimal import Decimal
+
 from backend.app.services.customer_memory import CustomerMemoryService
 
 

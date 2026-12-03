@@ -1,11 +1,12 @@
 from decimal import Decimal
-from backend.app.schemas.order_state import OrderState, OrderItemState, AddressState, PaymentState
-from backend.app.agents.validation_agent import ValidationAgent
-from backend.app.agents.inventory_agent import InventoryAgent
-from backend.app.agents.fraud_check_agent import FraudCheckAgent
-from backend.app.agents.pricing_agent import PricingAgent
+
 from backend.app.agents.dispatch_coordinator import DispatchCoordinator
+from backend.app.agents.fraud_check_agent import FraudCheckAgent
+from backend.app.agents.inventory_agent import InventoryAgent
+from backend.app.agents.pricing_agent import PricingAgent
+from backend.app.agents.validation_agent import ValidationAgent
 from backend.app.models.product import Product
+from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 
 
 def make_sample_state(

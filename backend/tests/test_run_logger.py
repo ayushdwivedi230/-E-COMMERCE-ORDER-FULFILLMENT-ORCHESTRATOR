@@ -1,23 +1,25 @@
 """
-Unit Tests for Append-Only Run Logger
-CSE476 Agentic AI and Intelligent Automation
+Unit tests for AppendOnlyRunLogger.
 """
 
-import os
-import json
-import pytest
 from decimal import Decimal
+
 from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
     AddressState,
+    OrderItemState,
+    OrderState,
     PaymentState,
 )
 from backend.app.services.run_logger import AppendOnlyRunLogger
 
 
-def test_append_only_run_logger(tmp_path):
-    """Verify that runs are appended to log file and preserve history."""
+def test_append_only_run_logger(tmp_path, monkeypatch):
+    """Verify that runs are appended to an isolated log file and preserve history."""
+    log_dir = tmp_path / "run_logs"
+    log_file = log_dir / "execution_run_log.jsonl"
+    monkeypatch.setattr(AppendOnlyRunLogger, "LOG_DIR", str(log_dir))
+    monkeypatch.setattr(AppendOnlyRunLogger, "LOG_FILE", str(log_file))
+
     state = OrderState(
         order_id="TEST-LOG-RUN-01",
         customer_id="CUST-001",
@@ -37,10 +39,11 @@ def test_append_only_run_logger(tmp_path):
     assert "run_id" in res
     assert res["order_id"] == "TEST-LOG-RUN-01"
     assert res["tracking_id"] == "TRK-UPS-12345678"
+    assert log_file.exists()
 
     # Read back
     recent = AppendOnlyRunLogger.read_recent_runs(limit=10)
-    assert len(recent) > 0
+    assert len(recent) == 1
     match = next(r for r in recent if r["order_id"] == "TEST-LOG-RUN-01")
     assert match["dispatch_status"] == "DISPATCHED"
     assert match["total_steps"] == 1

@@ -1,50 +1,49 @@
 """
 Unit Tests for Microsoft Agent Framework Specialized Python Tools
-CSE476 Agentic AI and Intelligent Automation
 
-Verifies that every working agent calls at least TWO real tools written as
+Verifies that every working agent calls at least two real tools written as
 plain Python functions decorated with @tool from `agent-framework-core`.
 """
 
-import pytest
-from decimal import Decimal
 from datetime import datetime, timezone
-from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
-    AddressState,
-    PaymentState,
-)
+from decimal import Decimal
+
 from backend.app.agents.tools import (
-    # Validation Agent Tools
-    validate_customer_standing,
-    validate_catalog_and_quantities,
-    validate_shipping_and_payment,
-    # Inventory Agent Tools
-    check_stock_availability,
-    reserve_stock_atomic,
-    release_stock_reservation,
-    # Fraud Check Agent Tools
-    retrieve_customer_history,
     calculate_fraud_risk_score,
-    persist_fraud_review,
     # Pricing Agent Tools
     calculate_subtotal_and_discounts,
     calculate_tax_and_shipping,
-    finalize_order_total,
-    # Dispatch Coordinator Tools
-    select_optimal_carrier,
-    generate_tracking_and_manifest,
+    # Inventory Agent Tools
+    check_stock_availability,
     create_shipment_record,
     # Notification Agent Tools
     draft_customer_notification,
+    finalize_order_total,
+    generate_tracking_and_manifest,
+    persist_fraud_review,
     record_notification_log,
+    release_stock_reservation,
+    reserve_stock_atomic,
+    # Fraud Check Agent Tools
+    retrieve_customer_history,
+    # Dispatch Coordinator Tools
+    select_optimal_carrier,
+    validate_catalog_and_quantities,
+    # Validation Agent Tools
+    validate_customer_standing,
+    validate_shipping_and_payment,
 )
-
+from backend.app.schemas.order_state import (
+    AddressState,
+    OrderItemState,
+    OrderState,
+    PaymentState,
+)
 
 # ==============================================================================
 # VALIDATION AGENT TOOLS TESTS
 # ==============================================================================
+
 
 def test_tool_validate_customer_standing_active(db_session):
     """Tool 1: Verify active customer lookup."""
@@ -103,6 +102,7 @@ def test_tool_validate_shipping_and_payment_failed_status():
 # INVENTORY AGENT TOOLS TESTS
 # ==============================================================================
 
+
 def test_tool_check_stock_availability(db_session):
     """Tool 1: Verify real-time stock inspection."""
     items = [OrderItemState(product_id="P1", sku="KB-MECH-RGB", name="Keyboard", quantity=5)]
@@ -138,6 +138,7 @@ def test_tool_reserve_and_release_stock_atomic(db_session):
 # ==============================================================================
 # FRAUD CHECK AGENT TOOLS TESTS
 # ==============================================================================
+
 
 def test_tool_retrieve_customer_history(db_session):
     """Tool 1: Verify customer prior-order history statistics retrieval."""
@@ -191,11 +192,10 @@ def test_tool_persist_fraud_review(db_session):
 # PRICING AGENT TOOLS TESTS
 # ==============================================================================
 
+
 def test_tool_calculate_subtotal_and_discounts():
     """Tool 1: Verify subtotal, volume discounts, and coupon application."""
-    items = [
-        OrderItemState(product_id="P1", sku="KB-MECH-RGB", name="KB", quantity=5, unit_price=Decimal("100.00"))
-    ]
+    items = [OrderItemState(product_id="P1", sku="KB-MECH-RGB", name="KB", quantity=5, unit_price=Decimal("100.00"))]
     res = calculate_subtotal_and_discounts(items, coupon_code="WELCOME10")
     assert res["subtotal"] == Decimal("500.00")
     # 5% volume ($25) + 10% coupon ($50) = $75
@@ -232,8 +232,9 @@ def test_tool_finalize_order_total():
 # DISPATCH COORDINATOR TOOLS TESTS
 # ==============================================================================
 
+
 def test_tool_select_optimal_carrier():
-    """Tool 1: Verify carrier assignment."""
+    """Tool 1: Verify carrier selection."""
     res = select_optimal_carrier(shipping_method="Express", destination_state="OR")
     assert res["carrier"] == "FedEx Priority Express"
 
@@ -267,6 +268,7 @@ def test_tool_create_shipment_record(db_session):
 # ==============================================================================
 # NOTIFICATION AGENT TOOLS TESTS
 # ==============================================================================
+
 
 def test_tool_draft_customer_notification_confirmed():
     """Tool 1: Verify drafted email and SMS for confirmed order."""

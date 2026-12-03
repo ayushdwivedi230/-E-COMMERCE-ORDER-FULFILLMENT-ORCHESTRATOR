@@ -1,8 +1,9 @@
 from decimal import Decimal
-from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.schemas.order_state import OrderState, OrderItemState, AddressState, PaymentState
+
 from backend.app.models.order import Order
 from backend.app.models.shipment import Shipment
+from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 
 
 def test_pipeline_happy_path_dispatched(db_session):

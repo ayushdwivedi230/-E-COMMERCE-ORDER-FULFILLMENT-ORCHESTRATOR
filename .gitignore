@@ -8,7 +8,11 @@ __pycache__/
 *$py.class
 *.so
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
 
 # Node & Frontend
@@ -21,15 +25,19 @@ dist-ssr/
 
 # Environment variables & secrets
 .env
+*.env
 !.env.example
 *.pem
 *.key
 
-# Databases & local state
+# Databases, logs & local state
 *.db
+*.sqlite
 *.sqlite3
 ecommerce.db
 data/
+logs/*.jsonl
+!logs/.gitkeep
 scratch/
 
 # IDE & OS

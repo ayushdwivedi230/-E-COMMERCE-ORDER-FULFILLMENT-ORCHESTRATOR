@@ -1,10 +1,11 @@
-import pytest
 from decimal import Decimal
 from unittest.mock import MagicMock
-from backend.app.schemas.order_state import OrderState, OrderItemState, AddressState, PaymentState
-from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.models.order import Order
+
+import pytest
+
 from backend.app.models.inventory import InventoryReservation
+from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 from backend.app.services.customer_memory import CustomerMemoryService
 
 
@@ -123,7 +124,9 @@ def test_scenario_5_inventory_shortage(db_session, orchestrator):
     order_state = OrderState(
         order_id="TEST-SCENARIO-05",
         customer_id="CUST-001",
-        items=[OrderItemState(product_id="PROD-001", sku="KB-MECH-RGB", name="Pro Mechanical Keyboard", quantity=999)], # Exceeds stock (45)
+        items=[
+            OrderItemState(product_id="PROD-001", sku="KB-MECH-RGB", name="Pro Mechanical Keyboard", quantity=999)
+        ],  # Exceeds stock (45)
         shipping_address=AddressState(
             street="742 Evergreen Terrace",
             city="Springfield",
@@ -149,7 +152,9 @@ def test_scenario_6_substitute_recommendation(db_session, orchestrator):
     order_state = OrderState(
         order_id="TEST-SCENARIO-06",
         customer_id="CUST-001",
-        items=[OrderItemState(product_id="PROD-004", sku="MON-CRV-32", name="Curved 32-inch Monitor", quantity=1)], # Stock is 0
+        items=[
+            OrderItemState(product_id="PROD-004", sku="MON-CRV-32", name="Curved 32-inch Monitor", quantity=1)
+        ],  # Stock is 0
         shipping_address=AddressState(
             street="742 Evergreen Terrace",
             city="Springfield",
@@ -175,7 +180,7 @@ def test_scenario_6_substitute_recommendation(db_session, orchestrator):
 def test_scenario_7_high_risk_fraud_detection(db_session, orchestrator):
     order_state = OrderState(
         order_id="TEST-SCENARIO-07",
-        customer_id="CUST-003", # High risk customer with 2 past chargebacks
+        customer_id="CUST-003",  # High risk customer with 2 past chargebacks
         items=[OrderItemState(product_id="PROD-003", sku="MON-4K-27", name="Ultra HD 27-inch 4K Monitor", quantity=3)],
         shipping_address=AddressState(
             street="PO Box 9999",
@@ -203,7 +208,9 @@ def test_scenario_7_high_risk_fraud_detection(db_session, orchestrator):
     assert final_state.fraud_score >= 70
     assert final_state.tracking_id is None
     # Stock must have been released back
-    reservations = db_session.query(InventoryReservation).filter(InventoryReservation.order_id == "TEST-SCENARIO-07").all()
+    reservations = (
+        db_session.query(InventoryReservation).filter(InventoryReservation.order_id == "TEST-SCENARIO-07").all()
+    )
     assert all(r.status == "RELEASED" for r in reservations)
 
 
@@ -290,7 +297,9 @@ def test_scenario_10_dispatch_failure(db_session, orchestrator):
         assert final_state.dispatch_status == "HELD"
         assert "Dispatch coordination failed" in final_state.hold_reason
         # Verify reserved stock was released
-        reservations = db_session.query(InventoryReservation).filter(InventoryReservation.order_id == "TEST-SCENARIO-10").all()
+        reservations = (
+            db_session.query(InventoryReservation).filter(InventoryReservation.order_id == "TEST-SCENARIO-10").all()
+        )
         assert all(r.status == "RELEASED" for r in reservations)
     finally:
         orchestrator.dispatch_coordinator.coordinate_dispatch = original_dispatch
@@ -369,6 +378,9 @@ def test_scenario_12_database_failure_handling(db_session, orchestrator):
         final_state = orchestrator.process_order_pipeline(order_state, db_session)
         assert final_state.dispatch_status == "FAILED"
         assert "System Error / Database Exception" in final_state.hold_reason
-        assert any(l.agent_name == "OrderOrchestrator" and l.status == "FAILED" for l in final_state.agent_execution_logs)
+        assert any(
+            log_entry.agent_name == "OrderOrchestrator" and log_entry.status == "FAILED"
+            for log_entry in final_state.agent_execution_logs
+        )
     finally:
         orchestrator._initialize_order_record = original_init

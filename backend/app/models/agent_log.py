@@ -1,22 +1,28 @@
 import datetime
-from sqlalchemy import Column, String, DateTime, Text, Integer, ForeignKey
-from sqlalchemy.orm import relationship
+from typing import TYPE_CHECKING, Optional
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from backend.app.database import Base, utc_now
+
+if TYPE_CHECKING:
+    from backend.app.models.order import Order
 
 
 class AgentLog(Base):
     __tablename__ = "agent_logs"
 
-    id = Column(String(50), primary_key=True, index=True)
-    order_id = Column(String(50), ForeignKey("orders.id"), nullable=False, index=True)
-    agent_name = Column(String(100), nullable=False, index=True)
-    action = Column(String(100), nullable=False)
-    status = Column(String(20), nullable=False)  # SUCCESS, FAILED, WARNING, HELD
-    input_data = Column(Text, nullable=True)  # JSON or text snapshot
-    output_data = Column(Text, nullable=True)  # JSON or text result
-    execution_time_ms = Column(Integer, default=0)
-    error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=utc_now)
+    id: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
+    order_id: Mapped[str] = mapped_column(String(50), ForeignKey("orders.id"), nullable=False, index=True)
+    agent_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    input_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    output_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    execution_time_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=utc_now)
 
     # Relationships
-    order = relationship("Order", back_populates="agent_logs")
+    order: Mapped["Order"] = relationship("Order", back_populates="agent_logs")

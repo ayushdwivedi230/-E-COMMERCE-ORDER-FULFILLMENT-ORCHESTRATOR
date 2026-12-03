@@ -1,6 +1,7 @@
 import json
 import logging
-from typing import List, Dict, Any
+from typing import Any, Dict, List
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger("ecommerce.websocket")

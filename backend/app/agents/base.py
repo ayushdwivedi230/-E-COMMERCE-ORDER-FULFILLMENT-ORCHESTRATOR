@@ -1,8 +1,8 @@
-import time
-import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
-from agent_framework import BaseAgent, AgentResponse
+
+from agent_framework import AgentResponse, BaseAgent
 
 logger = logging.getLogger("ecommerce.agents")
 
@@ -43,10 +43,7 @@ class BaseOrchestratorAgent(BaseAgent):
         **kwargs,
     ) -> AgentResponse:
         """Framework protocol compliance method."""
-        return AgentResponse(
-            messages=[],
-            response_id=f"{self.name}-resp-{int(time.time())}"
-        )
+        return AgentResponse(messages=[], response_id=f"{self.name}-resp-{int(time.time())}")
 
     def record_agent_log(
         self,

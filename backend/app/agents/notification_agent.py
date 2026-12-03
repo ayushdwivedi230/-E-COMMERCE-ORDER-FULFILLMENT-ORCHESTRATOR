@@ -1,16 +1,16 @@
 import time
-from typing import Dict, Any, Optional
+
 from backend.app.agents.base import BaseOrchestratorAgent
-from backend.app.schemas.order_state import OrderState, NotificationDraft
 from backend.app.agents.tools import (
     draft_customer_notification,
     record_notification_log,
 )
+from backend.app.schemas.order_state import NotificationDraft, OrderState
 
 
 class NotificationAgent(BaseOrchestratorAgent):
     """
-    Agent 6: Notification Agent (Group Extension & Customer Communications Preview)
+    Notification Agent (Customer Communications Preview)
     Implements:
     - Drafts personalized multi-channel customer messages across outcomes:
         * CONFIRMED / DISPATCHED: Order confirmation with tracking link and carrier.
@@ -74,7 +74,7 @@ class NotificationAgent(BaseOrchestratorAgent):
 
         # Extension Notification Log (Recorded in tool execution telemetry to maintain 5-core pipeline roster)
         order_state.add_tool_log(
-            agent_name=self.name,
+            agent_name=self.name or "NotificationAgent",
             tool_name="NotificationAgent",
             action="NotificationSummary",
             status="SUCCESS",

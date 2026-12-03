@@ -1,9 +1,11 @@
 from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+
 from backend.app.database import get_db
 from backend.app.models.customer import Customer
-from backend.app.schemas.customer import CustomerResponse, CustomerHistoryStats
+from backend.app.schemas.customer import CustomerHistoryStats, CustomerResponse
 from backend.app.services.customer_memory import CustomerMemoryService
 
 router = APIRouter(prefix="/api/customers", tags=["Customers"])

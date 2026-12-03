@@ -1,11 +1,11 @@
-import pytest
 from fastapi import BackgroundTasks
-from backend.app.api.orders import get_orders, process_order, get_held_orders, get_order_details
-from backend.app.api.products import get_products
-from backend.app.api.customers import get_customers, get_customer_memory
+
 from backend.app.api.agents import get_agents_info, get_agents_telemetry
+from backend.app.api.customers import get_customers
 from backend.app.api.dashboard import get_dashboard_analytics
-from backend.app.schemas.order import ProcessOrderRequest, OrderItemInput
+from backend.app.api.orders import get_orders, process_order
+from backend.app.api.products import get_products
+from backend.app.schemas.order import OrderItemInput, ProcessOrderRequest
 from backend.app.schemas.order_state import AddressState, PaymentState
 
 

@@ -1,16 +1,16 @@
 import time
 from decimal import Decimal
-from typing import Dict, Any, List
+
 from sqlalchemy.orm import Session
+
 from backend.app.agents.base import BaseOrchestratorAgent
-from backend.app.schemas.order_state import OrderState
-from backend.app.models.product import Product
-from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
 from backend.app.agents.tools import (
     calculate_subtotal_and_discounts,
     calculate_tax_and_shipping,
     finalize_order_total,
 )
+from backend.app.schemas.order_state import OrderState
+from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
 
 
 class PricingAgent(BaseOrchestratorAgent):
@@ -68,7 +68,9 @@ class PricingAgent(BaseOrchestratorAgent):
                 item.total_price = quantize_currency(item.unit_price * Decimal(str(item.quantity)))
             elif item.unit_price <= Decimal("0.00"):
                 order_state.pricing_status = "FAILED"
-                order_state.hold_reason = f"INVALID_CATALOG_PRICE: Cannot price SKU '{item.sku}' without a valid catalog price."
+                order_state.hold_reason = (
+                    f"INVALID_CATALOG_PRICE: Cannot price SKU '{item.sku}' without a valid catalog price."
+                )
                 self.record_agent_log(
                     order_state,
                     action="PricingCalculation",

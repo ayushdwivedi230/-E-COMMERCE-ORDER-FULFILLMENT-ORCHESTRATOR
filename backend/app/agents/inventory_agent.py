@@ -1,13 +1,15 @@
 import time
-from typing import Dict, Any, List
+from typing import Any, Dict
+
 from sqlalchemy.orm import Session
+
 from backend.app.agents.base import BaseOrchestratorAgent
-from backend.app.schemas.order_state import OrderState, SubstituteRecommendation, BackorderProposal
 from backend.app.agents.tools import (
     check_stock_availability,
-    reserve_stock_atomic,
     release_stock_reservation,
+    reserve_stock_atomic,
 )
+from backend.app.schemas.order_state import BackorderProposal, OrderState, SubstituteRecommendation
 
 
 class InventoryAgent(BaseOrchestratorAgent):
@@ -68,12 +70,8 @@ class InventoryAgent(BaseOrchestratorAgent):
         )
 
         # Convert substitutes and backorders into state schemas
-        substitutes = [
-            SubstituteRecommendation(**s) for s in check_res.get("substitutes", [])
-        ]
-        backorders = [
-            BackorderProposal(**b) for b in check_res.get("backorders", [])
-        ]
+        substitutes = [SubstituteRecommendation(**s) for s in check_res.get("substitutes", [])]
+        backorders = [BackorderProposal(**b) for b in check_res.get("backorders", [])]
         order_state.substitute_recommendations = substitutes
         order_state.backorder_proposals = backorders
 

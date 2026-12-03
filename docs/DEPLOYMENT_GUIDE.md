@@ -1,4 +1,4 @@
-# E-Commerce Order Fulfillment Orchestrator
+# Order Fulfillment Orchestrator
 ## Comprehensive Deployment Guide
 
 This guide provides step-by-step instructions for deploying the complete application (FastAPI Backend with WebSockets, PostgreSQL Database, and React + TypeScript Frontend) across cloud platforms.

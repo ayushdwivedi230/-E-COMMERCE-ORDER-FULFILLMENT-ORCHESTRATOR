@@ -1,21 +1,21 @@
 import uuid
-import asyncio
 from decimal import Decimal
-from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from typing import List
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
-from backend.app.database import get_db
-from backend.app.models.order import Order, OrderItem
-from backend.app.models.product import Product
-from backend.app.models.agent_log import AgentLog
-from backend.app.models.shipment import Shipment
-from backend.app.models.fraud import FraudReview
-from backend.app.schemas.order import ProcessOrderRequest, OrderSummaryResponse
-from backend.app.schemas.order_state import OrderState, OrderItemState
-from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.services.inventory_service import InventoryService
-from backend.app.services.catalog_service import resolve_product_by_sku, quantize_currency
+
 from backend.app.api.websocket import ws_manager
+from backend.app.database import get_db
+from backend.app.models.agent_log import AgentLog
+from backend.app.models.fraud import FraudReview
+from backend.app.models.order import Order, OrderItem
+from backend.app.models.shipment import Shipment
+from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.schemas.order import OrderSummaryResponse, ProcessOrderRequest
+from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
+from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
+from backend.app.services.inventory_service import InventoryService
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
 orchestrator = OrderFulfillmentOrchestrator()
@@ -25,7 +25,7 @@ async def broadcast_order_event(event_type: str, payload: dict):
     """Helper to broadcast WebSocket events asynchronously."""
     try:
         await ws_manager.broadcast(event_type, payload)
-    except Exception as e:
+    except Exception:
         pass
 
 
@@ -112,7 +112,7 @@ def get_orders(db: Session = Depends(get_db)):
                 customer_name=c_name,
                 item_count=i_count,
                 status=o.status,
-                final_amount=o.total_amount or 0.0,
+                final_amount=o.total_amount or Decimal("0.00"),
                 fraud_score=float(o.fraud_score or 0.0),
                 hold_reason=o.hold_reason,
                 tracking_id=o.tracking_id,
@@ -131,38 +131,40 @@ def get_held_orders(db: Session = Depends(get_db)):
         reviews = db.query(FraudReview).filter(FraudReview.order_id == o.id).all()
         items = db.query(OrderItem).filter(OrderItem.order_id == o.id).all()
         c = o.customer
-        results.append({
-            "order_id": o.id,
-            "customer_id": o.customer_id,
-            "customer_name": c.name if c else "Unknown Customer",
-            "customer_email": c.email if c else None,
-            "shipping_address": o.shipping_address,
-            "total_amount": float(o.total_amount or 0.0),
-            "status": o.status,
-            "hold_reason": o.hold_reason,
-            "fraud_score": float(o.fraud_score or 0.0),
-            "created_at": o.created_at,
-            "items": [
-                {
-                    "sku": item.sku,
-                    "name": item.product_name,
-                    "quantity": item.quantity,
-                    "unit_price": float(item.unit_price),
-                    "total_price": float(item.total_price),
-                }
-                for item in items
-            ],
-            "fraud_reviews": [
-                {
-                    "fraud_score": float(r.fraud_score),
-                    "risk_level": r.risk_level,
-                    "reasons": r.reasons,
-                    "ai_explanation": r.ai_explanation,
-                    "decision": r.decision,
-                }
-                for r in reviews
-            ],
-        })
+        results.append(
+            {
+                "order_id": o.id,
+                "customer_id": o.customer_id,
+                "customer_name": c.name if c else "Unknown Customer",
+                "customer_email": c.email if c else None,
+                "shipping_address": o.shipping_address,
+                "total_amount": float(o.total_amount or 0.0),
+                "status": o.status,
+                "hold_reason": o.hold_reason,
+                "fraud_score": float(o.fraud_score or 0.0),
+                "created_at": o.created_at,
+                "items": [
+                    {
+                        "sku": item.sku,
+                        "name": item.product_name,
+                        "quantity": item.quantity,
+                        "unit_price": float(item.unit_price),
+                        "total_price": float(item.total_price),
+                    }
+                    for item in items
+                ],
+                "fraud_reviews": [
+                    {
+                        "fraud_score": float(r.fraud_score),
+                        "risk_level": r.risk_level,
+                        "reasons": r.reasons,
+                        "ai_explanation": r.ai_explanation,
+                        "decision": r.decision,
+                    }
+                    for r in reviews
+                ],
+            }
+        )
     return results
 
 
@@ -206,15 +208,15 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
         ],
         "agent_logs": [
             {
-                "agent_name": l.agent_name,
-                "action": l.action,
-                "status": l.status,
-                "message": l.output_data,
-                "details": l.input_data,
-                "execution_time_ms": l.execution_time_ms,
-                "created_at": l.created_at,
+                "agent_name": log_entry.agent_name,
+                "action": log_entry.action,
+                "status": log_entry.status,
+                "message": log_entry.output_data,
+                "details": log_entry.input_data,
+                "execution_time_ms": log_entry.execution_time_ms,
+                "created_at": log_entry.created_at,
             }
-            for l in logs
+            for log_entry in logs
         ],
         "shipment": (
             {
@@ -246,11 +248,20 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
                 "body": (
                     f"Dear {order.customer.name if order.customer else 'Valued Customer'},\n\n"
                     f"Your order {order.id} is {order.status}."
-                    + (f" Carrier: {shipment.carrier}, Tracking: {order.tracking_id}." if order.tracking_id else f" Notice: {order.hold_reason or 'Order currently held for processing.'}")
+                    + (
+                        f" Carrier: {shipment.carrier}, Tracking: {order.tracking_id}."
+                        if order.tracking_id and shipment
+                        else f" Tracking: {order.tracking_id}."
+                        if order.tracking_id
+                        else f" Notice: {order.hold_reason or 'Order currently held for processing.'}"
+                    )
                 ),
-                "sms_summary": f"Order {order.id} is {order.status}." + (f" Tracking: {order.tracking_id}" if order.tracking_id else ""),
+                "sms_summary": f"Order {order.id} is {order.status}."
+                + (f" Tracking: {order.tracking_id}" if order.tracking_id else ""),
                 "status": "DRAFTED",
-                "intent": "CONFIRMED" if order.status == "DISPATCHED" else ("HELD_FRAUD" if (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
+                "intent": "CONFIRMED"
+                if order.status == "DISPATCHED"
+                else ("HELD_FRAUD" if (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
             }
         ),
     }
@@ -260,6 +271,7 @@ def get_order_details(order_id: str, db: Session = Depends(get_db)):
 def get_execution_run_logs(limit: int = 50):
     """Retrieve recent append-only execution log records."""
     from backend.app.services.run_logger import AppendOnlyRunLogger
+
     return AppendOnlyRunLogger.read_recent_runs(limit=limit)
 
 
@@ -281,13 +293,19 @@ def override_held_order(
     items_state = []
     for i in items:
         prod = resolve_product_by_sku(db, i.sku)
-        resolved_id = i.product_id if i.product_id and i.product_id not in ("PENDING", "UNKNOWN") else (prod.id if prod else None)
+        resolved_id = (
+            i.product_id if i.product_id and i.product_id not in ("PENDING", "UNKNOWN") else (prod.id if prod else None)
+        )
         if not resolved_id:
             raise HTTPException(
                 status_code=400,
                 detail=f"Cannot override order {order_id}: item '{i.sku}' has no valid catalog product reference.",
             )
-        unit_price = quantize_currency(Decimal(str(prod.price))) if prod and prod.price else quantize_currency(Decimal(str(i.unit_price)))
+        unit_price = (
+            quantize_currency(Decimal(str(prod.price)))
+            if prod and prod.price
+            else quantize_currency(Decimal(str(i.unit_price)))
+        )
         total_price = quantize_currency(unit_price * Decimal(str(i.quantity)))
         items_state.append(
             OrderItemState(
@@ -304,8 +322,14 @@ def override_held_order(
         order_id=order.id,
         customer_id=order.customer_id,
         items=items_state,
-        shipping_address={"street": order.shipping_address, "city": "City", "state": "State", "postal_code": "00000", "country": "USA"},
-        payment_information={"payment_method": order.payment_method, "payment_status": "AUTHORIZED"},
+        shipping_address=AddressState(
+            street=order.shipping_address,
+            city="City",
+            state="State",
+            postal_code="00000",
+            country="USA",
+        ),
+        payment_information=PaymentState(payment_method=order.payment_method, payment_status="AUTHORIZED"),
         validation_status="PASSED",
         inventory_status="RESERVED",
         fraud_status="OVERRIDDEN_BY_AUDITOR",

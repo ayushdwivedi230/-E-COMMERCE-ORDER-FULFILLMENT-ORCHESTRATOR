@@ -1,54 +1,47 @@
 """
 Microsoft Agent Framework Specialized Python Tools
-CSE476 Agentic AI and Intelligent Automation
 
-Every working agent calls at least TWO real tools written as plain Python functions
-and decorated with @tool from Microsoft Agent Framework (`agent-framework-core`).
-These tools execute deterministic business logic, database queries, calculations,
-and logistics operations.
+Every working agent calls at least two plain Python functions decorated with
+`@tool` from Microsoft Agent Framework (`agent-framework-core`). These tools
+execute deterministic business logic, database queries, calculations, and
+logistics operations.
 """
 
+import random
 import re
 import uuid
-import random
-from datetime import datetime, timezone, timedelta
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Any, List, Optional, Tuple
-from sqlalchemy.orm import Session
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
 
 from agent_framework import tool
-from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
-    AddressState,
-    PaymentState,
-    SubstituteRecommendation,
-    BackorderProposal,
-    NotificationDraft,
-)
-from backend.app.models.customer import Customer
-from backend.app.models.product import Product
-from backend.app.models.order import OrderHistory
-from backend.app.models.inventory import InventoryReservation
-from backend.app.models.fraud import FraudReview
-from backend.app.models.shipment import Shipment
-from backend.app.schemas.customer import CustomerHistoryStats, OrderHistoryEntry
-from backend.app.config import settings
-from backend.app.services.catalog_service import quantize_currency, validate_and_resolve_order_items
 
+from backend.app.config import settings
+from backend.app.models.customer import Customer
+from backend.app.models.fraud import FraudReview
+from backend.app.models.inventory import InventoryReservation
+from backend.app.models.order import OrderHistory
+from backend.app.models.product import Product
+from backend.app.models.shipment import Shipment
+from backend.app.schemas.order_state import (
+    AddressState,
+    NotificationDraft,
+    OrderItemState,
+    OrderState,
+    PaymentState,
+)
+from backend.app.services.catalog_service import quantize_currency, validate_and_resolve_order_items
 
 # ==============================================================================
 # AGENT 1: VALIDATION AGENT TOOLS
 # ==============================================================================
 
+
 @tool(
     name="validate_customer_standing",
-    description="Validates customer existence in database, active standing, and retrieves contact details."
+    description="Validates customer existence in database, active standing, and retrieves contact details.",
 )
-def validate_customer_standing(
-    db: Any,
-    customer_id: str
-) -> Dict[str, Any]:
+def validate_customer_standing(db: Any, customer_id: str) -> Dict[str, Any]:
     """Inspect customer standing, checking for blocked status or missing record."""
     if not customer_id:
         return {"valid": False, "errors": ["Customer ID is missing."], "warnings": []}
@@ -86,24 +79,18 @@ def validate_customer_standing(
 
 @tool(
     name="validate_catalog_and_quantities",
-    description="Validates that requested SKUs exist in product catalog and quantities are strictly positive and within bounds."
+    description="Validates that requested SKUs exist in product catalog and quantities are strictly positive and within bounds.",
 )
-def validate_catalog_and_quantities(
-    db: Any,
-    items: List[OrderItemState]
-) -> Dict[str, Any]:
+def validate_catalog_and_quantities(db: Any, items: List[OrderItemState]) -> Dict[str, Any]:
     """Verify each requested SKU against the product catalog and validate quantity bounds."""
     return validate_and_resolve_order_items(db, items)
 
 
 @tool(
     name="validate_shipping_and_payment",
-    description="Validates shipping destination address completeness and payment token presence and status."
+    description="Validates shipping destination address completeness and payment token presence and status.",
 )
-def validate_shipping_and_payment(
-    address: Optional[AddressState],
-    payment: Optional[PaymentState]
-) -> Dict[str, Any]:
+def validate_shipping_and_payment(address: Optional[AddressState], payment: Optional[PaymentState]) -> Dict[str, Any]:
     """Validate address completeness (street, city, state, postal code) and payment token presence."""
     errors: List[str] = []
     warnings: List[str] = []
@@ -145,14 +132,12 @@ def validate_shipping_and_payment(
 # AGENT 2: INVENTORY AGENT TOOLS
 # ==============================================================================
 
+
 @tool(
     name="check_stock_availability",
-    description="Inspects real-time inventory levels, identifies shortfalls, substitute SKU recommendations, and backorder proposals."
+    description="Inspects real-time inventory levels, identifies shortfalls, substitute SKU recommendations, and backorder proposals.",
 )
-def check_stock_availability(
-    db: Any,
-    items: List[OrderItemState]
-) -> Dict[str, Any]:
+def check_stock_availability(db: Any, items: List[OrderItemState]) -> Dict[str, Any]:
     """Inspect current catalog stock for all items without placing holds."""
     all_available = True
     insufficient_items: List[str] = []
@@ -171,23 +156,27 @@ def check_stock_availability(
             insufficient_items.append(
                 f"SKU {item.sku} ({product.name}) has insufficient stock. Requested: {item.quantity}, Available: {product.stock_quantity}"
             )
-            backorders.append({
-                "sku": product.sku,
-                "product_name": product.name,
-                "requested_quantity": item.quantity,
-                "available_quantity": product.stock_quantity,
-                "estimated_restock_days": 7,
-            })
+            backorders.append(
+                {
+                    "sku": product.sku,
+                    "product_name": product.name,
+                    "requested_quantity": item.quantity,
+                    "available_quantity": product.stock_quantity,
+                    "estimated_restock_days": 7,
+                }
+            )
             if product.substitute_sku:
                 sub_prod = db.query(Product).filter(Product.sku == product.substitute_sku).first()
                 if sub_prod and sub_prod.stock_quantity >= item.quantity:
-                    substitutes.append({
-                        "original_sku": product.sku,
-                        "substitute_sku": sub_prod.sku,
-                        "substitute_name": sub_prod.name,
-                        "substitute_price": float(sub_prod.price),
-                        "reason": f"Recommended substitute for out-of-stock {product.name}. Customer approval required.",
-                    })
+                    substitutes.append(
+                        {
+                            "original_sku": product.sku,
+                            "substitute_sku": sub_prod.sku,
+                            "substitute_name": sub_prod.name,
+                            "substitute_price": float(sub_prod.price),
+                            "reason": f"Recommended substitute for out-of-stock {product.name}. Customer approval required.",
+                        }
+                    )
 
     return {
         "all_available": all_available,
@@ -199,13 +188,10 @@ def check_stock_availability(
 
 @tool(
     name="reserve_stock_atomic",
-    description="Performs atomic stock deduction and creates persistent InventoryReservation records with timeout."
+    description="Performs atomic stock deduction and creates persistent InventoryReservation records with timeout.",
 )
 def reserve_stock_atomic(
-    db: Any,
-    order_id: str,
-    items: List[OrderItemState],
-    timeout_minutes: int = 15
+    db: Any, order_id: str, items: List[OrderItemState], timeout_minutes: int = 15
 ) -> Dict[str, Any]:
     """Deduct stock and insert inventory reservations atomically."""
     # Check availability first
@@ -255,12 +241,9 @@ def reserve_stock_atomic(
 
 @tool(
     name="release_stock_reservation",
-    description="Releases active inventory reservations and restores stock quantities on cancellation or fraud hold."
+    description="Releases active inventory reservations and restores stock quantities on cancellation or fraud hold.",
 )
-def release_stock_reservation(
-    db: Any,
-    order_id: str
-) -> Dict[str, Any]:
+def release_stock_reservation(db: Any, order_id: str) -> Dict[str, Any]:
     """Release active inventory reservations back to catalog stock."""
     reservations = (
         db.query(InventoryReservation)
@@ -290,14 +273,12 @@ def release_stock_reservation(
 # AGENT 3: FRAUD CHECK AGENT TOOLS
 # ==============================================================================
 
+
 @tool(
     name="retrieve_customer_history",
-    description="Retrieves prior customer order memory and calculates historical risk statistics."
+    description="Retrieves prior customer order memory and calculates historical risk statistics.",
 )
-def retrieve_customer_history(
-    db: Any,
-    customer_id: str
-) -> Dict[str, Any]:
+def retrieve_customer_history(db: Any, customer_id: str) -> Dict[str, Any]:
     """Retrieve historical transaction memory from order_history table."""
     history_rows = (
         db.query(OrderHistory)
@@ -357,12 +338,10 @@ def retrieve_customer_history(
 
 @tool(
     name="calculate_fraud_risk_score",
-    description="Calculates deterministic 0-100 fraud risk score combining historical memory, velocity, and transaction features."
+    description="Calculates deterministic 0-100 fraud risk score combining historical memory, velocity, and transaction features.",
 )
 def calculate_fraud_risk_score(
-    order_state: OrderState,
-    history_stats: Dict[str, Any],
-    simulated_failed_attempts: int = 0
+    order_state: OrderState, history_stats: Dict[str, Any], simulated_failed_attempts: int = 0
 ) -> Dict[str, Any]:
     """Calculate multi-factor deterministic fraud risk score on 0-100 scale."""
     risk_score = 0.0
@@ -399,7 +378,9 @@ def calculate_fraud_risk_score(
         avg_spent = Decimal(history_stats.get("average_order_value", "0.00"))
         if avg_spent > Decimal("0.00") and est_subtotal > (avg_spent * Decimal("3.0")):
             risk_score += 20.0
-            risk_factors.append(f"Order value (${est_subtotal:.2f}) is >3x customer's historical average (${avg_spent:.2f}) (+20)")
+            risk_factors.append(
+                f"Order value (${est_subtotal:.2f}) is >3x customer's historical average (${avg_spent:.2f}) (+20)"
+            )
 
     # 4. Shipping vs Billing address mismatch
     pay = order_state.payment_information
@@ -411,7 +392,9 @@ def calculate_fraud_risk_score(
             or ship_addr.state.strip().upper() != bill_addr.state.strip().upper()
         ):
             risk_score += 15.0
-            risk_factors.append(f"Shipping ({ship_addr.city}, {ship_addr.state}) and Billing ({bill_addr.city}, {bill_addr.state}) mismatch (+15)")
+            risk_factors.append(
+                f"Shipping ({ship_addr.city}, {ship_addr.state}) and Billing ({bill_addr.city}, {bill_addr.state}) mismatch (+15)"
+            )
 
     # 5. PO Box or freight forwarding address heuristic
     if order_state.shipping_address and order_state.shipping_address.street:
@@ -463,7 +446,7 @@ def calculate_fraud_risk_score(
 
 @tool(
     name="persist_fraud_review",
-    description="Persists formal FraudReview entity to database with score, decision, and audit attribution."
+    description="Persists formal FraudReview entity to database with score, decision, and audit attribution.",
 )
 def persist_fraud_review(
     db: Any,
@@ -473,7 +456,7 @@ def persist_fraud_review(
     risk_tier: str,
     risk_factors: List[str],
     ai_explanation: str,
-    decision: str
+    decision: str,
 ) -> Dict[str, Any]:
     """Persist fraud evaluation to database."""
     review_id = f"FRD-{uuid.uuid4().hex[:8].upper()}"
@@ -497,14 +480,12 @@ def persist_fraud_review(
 # AGENT 4: PRICING AGENT TOOLS
 # ==============================================================================
 
+
 @tool(
     name="calculate_subtotal_and_discounts",
-    description="Computes exact item subtotals, applies bulk volume discounts, and validates promotional coupon codes."
+    description="Computes exact item subtotals, applies bulk volume discounts, and validates promotional coupon codes.",
 )
-def calculate_subtotal_and_discounts(
-    items: List[OrderItemState],
-    coupon_code: Optional[str] = None
-) -> Dict[str, Any]:
+def calculate_subtotal_and_discounts(items: List[OrderItemState], coupon_code: Optional[str] = None) -> Dict[str, Any]:
     """Calculate subtotal, volume discounts, and coupon discounts using Decimal."""
     raw_subtotal = Decimal("0.00")
     for item in items:
@@ -554,13 +535,13 @@ def calculate_subtotal_and_discounts(
 
 @tool(
     name="calculate_tax_and_shipping",
-    description="Calculates regional sales tax on taxable subtotal and dynamic shipping cost based on thresholds."
+    description="Calculates regional sales tax on taxable subtotal and dynamic shipping cost based on thresholds.",
 )
 def calculate_tax_and_shipping(
     subtotal: Decimal,
     discount_amount: Decimal,
     shipping_method: Optional[str] = "Standard",
-    coupon_free_shipping: bool = False
+    coupon_free_shipping: bool = False,
 ) -> Dict[str, Any]:
     """Calculate sales tax (8%) and shipping fees using Decimal arithmetic."""
     taxable_subtotal = max(subtotal - discount_amount, Decimal("0.00"))
@@ -582,13 +563,10 @@ def calculate_tax_and_shipping(
 
 @tool(
     name="finalize_order_total",
-    description="Computes final payable total ensuring non-negative balance and 2-decimal financial rounding."
+    description="Computes final payable total ensuring non-negative balance and 2-decimal financial rounding.",
 )
 def finalize_order_total(
-    subtotal: Decimal,
-    discount_amount: Decimal,
-    tax_amount: Decimal,
-    shipping_cost: Decimal
+    subtotal: Decimal, discount_amount: Decimal, tax_amount: Decimal, shipping_cost: Decimal
 ) -> Decimal:
     """Final total = subtotal - discount + tax + shipping."""
     final_amount = max(subtotal - discount_amount + tax_amount + shipping_cost, Decimal("0.00"))
@@ -599,14 +577,13 @@ def finalize_order_total(
 # AGENT 5: DISPATCH COORDINATOR TOOLS
 # ==============================================================================
 
+
 @tool(
     name="select_optimal_carrier",
-    description="Evaluates order parameters and logistics SLAs to assign optimal freight/courier carrier."
+    description="Evaluates order parameters and logistics SLAs to assign optimal freight/courier carrier.",
 )
 def select_optimal_carrier(
-    shipping_method: Optional[str],
-    destination_state: Optional[str] = None,
-    item_count: int = 1
+    shipping_method: Optional[str], destination_state: Optional[str] = None, item_count: int = 1
 ) -> Dict[str, str]:
     """Select appropriate carrier based on requested service level."""
     method = shipping_method or "Standard"
@@ -632,13 +609,9 @@ def select_optimal_carrier(
 
 @tool(
     name="generate_tracking_and_manifest",
-    description="Generates simulated carrier tracking number and operational warehouse packaging manifest."
+    description="Generates simulated carrier tracking number and operational warehouse packaging manifest.",
 )
-def generate_tracking_and_manifest(
-    carrier: str,
-    method: str,
-    item_count: int = 1
-) -> Dict[str, Any]:
+def generate_tracking_and_manifest(carrier: str, method: str, item_count: int = 1) -> Dict[str, Any]:
     """Generate carrier tracking ID and packaging manifest."""
     carrier_prefix = {
         "FedEx Priority Express": "FDX",
@@ -668,15 +641,10 @@ def generate_tracking_and_manifest(
 
 @tool(
     name="create_shipment_record",
-    description="Persists formal Shipment entity to database and commits active inventory reservations."
+    description="Persists formal Shipment entity to database and commits active inventory reservations.",
 )
 def create_shipment_record(
-    db: Any,
-    order_id: str,
-    tracking_id: str,
-    carrier: str,
-    shipping_method: str,
-    estimated_delivery: Any
+    db: Any, order_id: str, tracking_id: str, carrier: str, shipping_method: str, estimated_delivery: Any
 ) -> Dict[str, Any]:
     """Persist shipment record in database and commit inventory reservations."""
     shipment_id = f"SHP-{uuid.uuid4().hex[:8].upper()}"
@@ -706,16 +674,15 @@ def create_shipment_record(
 
 
 # ==============================================================================
-# AGENT 6: NOTIFICATION AGENT TOOLS (Group Extension & Customer Preview)
+# NOTIFICATION AGENT TOOLS (Customer Communications Preview)
 # ==============================================================================
+
 
 @tool(
     name="draft_customer_notification",
-    description="Drafts tailored multi-channel customer communications (Email + SMS) across Confirmed, Substituted, or Held outcomes."
+    description="Drafts tailored multi-channel customer communications (Email + SMS) across Confirmed, Substituted, or Held outcomes.",
 )
-def draft_customer_notification(
-    order_state: OrderState
-) -> NotificationDraft:
+def draft_customer_notification(order_state: OrderState) -> NotificationDraft:
     """Generate professional, contextual customer-facing notification drafts."""
     customer_name = order_state.customer_name or "Valued Customer"
     order_id = order_state.order_id
@@ -742,7 +709,9 @@ def draft_customer_notification(
         sub_info = ""
         if order_state.substitute_recommendations:
             rec = order_state.substitute_recommendations[0]
-            sub_info = f"\nProposed Substitute: {rec.substitute_name} ({rec.substitute_sku}) - ${rec.substitute_price:.2f}."
+            sub_info = (
+                f"\nProposed Substitute: {rec.substitute_name} ({rec.substitute_sku}) - ${rec.substitute_price:.2f}."
+            )
         elif order_state.backorder_proposals:
             prop = order_state.backorder_proposals[0]
             sub_info = f"\nBackorder Restock Timeline: Estimated {prop.estimated_restock_days} business days."
@@ -798,12 +767,9 @@ def draft_customer_notification(
 
 @tool(
     name="record_notification_log",
-    description="Attaches drafted customer notification to order state and logs dispatch preview event."
+    description="Attaches drafted customer notification to order state and logs dispatch preview event.",
 )
-def record_notification_log(
-    order_state: OrderState,
-    draft: NotificationDraft
-) -> Dict[str, Any]:
+def record_notification_log(order_state: OrderState, draft: NotificationDraft) -> Dict[str, Any]:
     """Attach notification to order state and mark drafted status."""
     order_state.customer_notification_draft = draft
     order_state.notification_status = "DRAFTED"

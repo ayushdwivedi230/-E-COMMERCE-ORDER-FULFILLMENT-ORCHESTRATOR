@@ -1,10 +1,9 @@
-# E-Commerce Order Fulfillment Multi-Agent Architecture
-### CSE476 Agentic AI and Intelligent Automation — Group 11 (Q11)
+# Order Fulfillment Orchestrator — Multi-Agent Architecture
 
-**Group Members:** Ayush Dwivedi & Tushar  
+**Author:** Ayush Dwivedi  
 **Framework:** Microsoft Agent Framework (`agent-framework-core` v1.26.0)  
 **Backend:** Python 3.12 + FastAPI + SQLAlchemy 2.0 (PostgreSQL / SQLite)  
-**Frontend:** React 18 + TypeScript + Tailwind CSS  
+**Frontend:** React 19 + TypeScript + Tailwind CSS  
 
 ---
 

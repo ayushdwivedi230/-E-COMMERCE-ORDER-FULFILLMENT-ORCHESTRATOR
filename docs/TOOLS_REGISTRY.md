@@ -1,5 +1,4 @@
-# Microsoft Agent Framework Tools Registry
-### CSE476 Agentic AI and Intelligent Automation — Group 11 (Q11)
+# Order Fulfillment Orchestrator — Agent Tools Registry
 
 This registry documents all specialized Python tool functions implemented in `backend/app/agents/tools.py`.
 Every tool is a plain Python function decorated with `@tool` from Microsoft Agent Framework (`agent-framework-core` v1.26.0).

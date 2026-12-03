@@ -1,14 +1,15 @@
 import time
-from typing import Dict, Any, List
+
 from sqlalchemy.orm import Session
+
 from backend.app.agents.base import BaseOrchestratorAgent
-from backend.app.schemas.order_state import OrderState
-from backend.app.config import settings
 from backend.app.agents.tools import (
-    retrieve_customer_history,
     calculate_fraud_risk_score,
     persist_fraud_review,
+    retrieve_customer_history,
 )
+from backend.app.config import settings
+from backend.app.schemas.order_state import OrderState
 
 
 class FraudCheckAgent(BaseOrchestratorAgent):

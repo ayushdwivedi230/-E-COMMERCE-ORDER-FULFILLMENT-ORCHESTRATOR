@@ -82,14 +82,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             OF
           </div>
           <div>
-            <div className="font-bold text-base text-slate-100 flex items-center gap-2 tracking-tight">
-              <span>OrderFlow</span>
-              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                Enterprise
-              </span>
+            <div className="font-bold text-sm text-slate-100 flex items-center gap-2 tracking-tight">
+              <span>Order Fulfillment</span>
             </div>
             <div className="text-xs text-slate-400 font-medium">
-              Order Fulfillment Engine
+              Orchestrator
             </div>
           </div>
         </div>

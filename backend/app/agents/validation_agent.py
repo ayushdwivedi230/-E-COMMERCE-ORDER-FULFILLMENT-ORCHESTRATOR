@@ -1,13 +1,15 @@
 import time
-from typing import Dict, Any, List
+from typing import List
+
 from sqlalchemy.orm import Session
+
 from backend.app.agents.base import BaseOrchestratorAgent
-from backend.app.schemas.order_state import OrderState
 from backend.app.agents.tools import (
-    validate_customer_standing,
     validate_catalog_and_quantities,
+    validate_customer_standing,
     validate_shipping_and_payment,
 )
+from backend.app.schemas.order_state import OrderState
 
 
 class ValidationAgent(BaseOrchestratorAgent):

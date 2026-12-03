@@ -1,26 +1,26 @@
-import uuid
-import datetime
 import json
+import uuid
 from decimal import Decimal
-from typing import Optional, Tuple
+from typing import Optional
+
 from sqlalchemy.orm import Session
-from backend.app.schemas.order_state import OrderState
-from backend.app.models.order import Order, OrderItem
-from backend.app.models.product import Product
-from backend.app.models.agent_log import AgentLog
-from backend.app.agents.validation_agent import ValidationAgent
-from backend.app.agents.inventory_agent import InventoryAgent
-from backend.app.agents.fraud_check_agent import FraudCheckAgent
-from backend.app.agents.pricing_agent import PricingAgent
+
 from backend.app.agents.dispatch_coordinator import DispatchCoordinator
+from backend.app.agents.fraud_check_agent import FraudCheckAgent
+from backend.app.agents.inventory_agent import InventoryAgent
 from backend.app.agents.notification_agent import NotificationAgent
-from backend.app.services.inventory_service import InventoryService
-from backend.app.services.customer_memory import CustomerMemoryService
+from backend.app.agents.pricing_agent import PricingAgent
+from backend.app.agents.validation_agent import ValidationAgent
+from backend.app.models.agent_log import AgentLog
+from backend.app.models.order import Order, OrderItem
+from backend.app.schemas.order_state import OrderState
 from backend.app.services.catalog_service import (
     PLACEHOLDER_PRODUCT_IDS,
     quantize_currency,
     resolve_product_by_sku,
 )
+from backend.app.services.customer_memory import CustomerMemoryService
+from backend.app.services.inventory_service import InventoryService
 from backend.app.services.run_logger import AppendOnlyRunLogger
 
 
@@ -181,7 +181,9 @@ class OrderFulfillmentOrchestrator:
             exc_str = str(exc)
             # Sanitize technical traceback: avoid leaking raw SQL queries, credentials, or internal schema
             if "ForeignKeyViolation" in exc_str or "foreign key constraint" in exc_str:
-                clean_msg = "Catalog Integrity Error: One or more requested items could not be linked to valid product records."
+                clean_msg = (
+                    "Catalog Integrity Error: One or more requested items could not be linked to valid product records."
+                )
             elif "IntegrityError" in exc_str or "NOT NULL constraint" in exc_str:
                 clean_msg = "Database Constraint Error: Required order fields or relationships are missing."
             else:
@@ -258,7 +260,9 @@ class OrderFulfillmentOrchestrator:
             if not prod.is_active:
                 raise ValueError(f"PRODUCT_INACTIVE: Product with SKU '{item.sku}' is inactive.")
             if not prod.id or prod.id.strip().upper() in PLACEHOLDER_PRODUCT_IDS:
-                raise ValueError(f"INVALID_PRODUCT_ID: Resolved product for SKU '{item.sku}' has invalid ID '{prod.id}'.")
+                raise ValueError(
+                    f"INVALID_PRODUCT_ID: Resolved product for SKU '{item.sku}' has invalid ID '{prod.id}'."
+                )
             if prod.price is None or Decimal(str(prod.price)) <= Decimal("0.00"):
                 raise ValueError(f"INVALID_CATALOG_PRICE: Product '{item.sku}' has invalid price.")
 
@@ -333,7 +337,7 @@ class OrderFulfillmentOrchestrator:
 
         db_order.status = "HELD"
         db_order.hold_reason = reason
-        db_order.fraud_score = order_state.fraud_score
+        db_order.fraud_score = Decimal(str(order_state.fraud_score))
 
         # Persist Agent execution logs to DB
         self._persist_agent_logs(order_state, db)
@@ -352,7 +356,7 @@ class OrderFulfillmentOrchestrator:
         db_order.tax_amount = order_state.tax_amount
         db_order.shipping_cost = order_state.shipping_cost
         db_order.total_amount = order_state.final_amount
-        db_order.fraud_score = order_state.fraud_score
+        db_order.fraud_score = Decimal(str(order_state.fraud_score))
         db_order.tracking_id = order_state.tracking_id
 
         # Persist Agent execution logs to DB

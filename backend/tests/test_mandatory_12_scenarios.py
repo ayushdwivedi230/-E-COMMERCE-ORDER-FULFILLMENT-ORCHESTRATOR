@@ -1,24 +1,25 @@
-import pytest
 from decimal import Decimal
+
+import pytest
 from sqlalchemy.orm import Session
-from backend.app.models.product import Product
-from backend.app.models.customer import Customer
-from backend.app.models.order import Order, OrderItem
-from backend.app.models.inventory import InventoryReservation
-from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
-    AddressState,
-    PaymentState,
-)
-from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.services.seed_data import seed_database
+
 from backend.app.agents.tools import (
-    validate_catalog_and_quantities,
-    check_stock_availability,
     calculate_subtotal_and_discounts,
     calculate_tax_and_shipping,
+    validate_catalog_and_quantities,
 )
+from backend.app.models.customer import Customer
+from backend.app.models.inventory import InventoryReservation
+from backend.app.models.order import OrderItem
+from backend.app.models.product import Product
+from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.schemas.order_state import (
+    AddressState,
+    OrderItemState,
+    OrderState,
+    PaymentState,
+)
+from backend.app.services.seed_data import seed_database
 
 
 @pytest.fixture(autouse=True)
@@ -169,16 +170,12 @@ def test_7_fraud_escalation_hold(db_session: Session):
         order_id="ORD-TEST-FRAUD-HOLD",
         customer_id="CUST-003",
         items=[OrderItemState(sku="MON-4K-27", quantity=2)],
-        shipping_address=AddressState(
-            street="PO Box 9999", city="Unknown Island", state="FL", postal_code="33040"
-        ),
+        shipping_address=AddressState(street="PO Box 9999", city="Unknown Island", state="FL", postal_code="33040"),
         payment_information=PaymentState(
             payment_method="CREDIT_CARD",
             payment_status="AUTHORIZED",
             transaction_token="tok_high_risk",
-            billing_address=AddressState(
-                street="PO Box 111", city="Anchorage", state="AK", postal_code="99501"
-            ),
+            billing_address=AddressState(street="PO Box 111", city="Anchorage", state="AK", postal_code="99501"),
         ),
     )
     result = orchestrator.process_order_pipeline(state, db_session, simulated_failed_attempts=3)
@@ -224,12 +221,8 @@ def test_9_database_rollback_on_failure(db_session: Session):
         order_id="ORD-TEST-FAIL-ROLLBACK",
         customer_id="CUST-001",
         items=[OrderItemState(sku="INVALID-SKU-XYZ", quantity=1)],
-        shipping_address=AddressState(
-            street="", city="", state="", postal_code=""
-        ),
-        payment_information=PaymentState(
-            payment_method="CREDIT_CARD", payment_status="FAILED", transaction_token=""
-        ),
+        shipping_address=AddressState(street="", city="", state="", postal_code=""),
+        payment_information=PaymentState(payment_method="CREDIT_CARD", payment_status="FAILED", transaction_token=""),
     )
     result = orchestrator.process_order_pipeline(state, db_session)
     assert result.dispatch_status == "HELD"

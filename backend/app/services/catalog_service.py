@@ -1,5 +1,6 @@
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional
+
 from sqlalchemy.orm import Session
 
 from backend.app.models.product import Product
@@ -53,9 +54,7 @@ def validate_and_resolve_order_items(
 
     for item in items:
         if item.quantity <= 0:
-            errors.append(
-                f"INVALID_QUANTITY: Invalid quantity {item.quantity} for item '{item.sku}'. Must be > 0."
-            )
+            errors.append(f"INVALID_QUANTITY: Invalid quantity {item.quantity} for item '{item.sku}'. Must be > 0.")
             item.product_id = None
             item.unit_price = Decimal("0.00")
             item.total_price = Decimal("0.00")
@@ -68,27 +67,21 @@ def validate_and_resolve_order_items(
             item.product_id = None
             item.unit_price = Decimal("0.00")
             item.total_price = Decimal("0.00")
-            errors.append(
-                f"PRODUCT_NOT_FOUND: Product with SKU '{item.sku}' does not exist in catalog."
-            )
+            errors.append(f"PRODUCT_NOT_FOUND: Product with SKU '{item.sku}' does not exist in catalog.")
             continue
 
         if not product.is_active:
             item.product_id = None
             item.unit_price = Decimal("0.00")
             item.total_price = Decimal("0.00")
-            errors.append(
-                f"PRODUCT_INACTIVE: Product with SKU '{item.sku}' is inactive and cannot be ordered."
-            )
+            errors.append(f"PRODUCT_INACTIVE: Product with SKU '{item.sku}' is inactive and cannot be ordered.")
             continue
 
         if product.price is None or Decimal(str(product.price)) <= Decimal("0.00"):
             item.product_id = None
             item.unit_price = Decimal("0.00")
             item.total_price = Decimal("0.00")
-            errors.append(
-                f"INVALID_CATALOG_PRICE: Product with SKU '{item.sku}' has missing or invalid catalog price."
-            )
+            errors.append(f"INVALID_CATALOG_PRICE: Product with SKU '{item.sku}' has missing or invalid catalog price.")
             continue
 
         unit_price = quantize_currency(Decimal(str(product.price)))
@@ -100,14 +93,16 @@ def validate_and_resolve_order_items(
         item.unit_price = unit_price
         item.total_price = total_price
 
-        validated_items.append({
-            "sku": product.sku,
-            "product_id": product.id,
-            "name": product.name,
-            "quantity": item.quantity,
-            "unit_price": str(unit_price),
-            "total_price": str(total_price),
-        })
+        validated_items.append(
+            {
+                "sku": product.sku,
+                "product_id": product.id,
+                "name": product.name,
+                "quantity": item.quantity,
+                "unit_price": str(unit_price),
+                "total_price": str(total_price),
+            }
+        )
 
     return {
         "valid": len(errors) == 0,

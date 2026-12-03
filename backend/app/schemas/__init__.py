@@ -1,20 +1,20 @@
-from backend.app.schemas.order_state import (
-    OrderState,
-    OrderItemState,
-    AddressState,
-    PaymentState,
-    AgentLogEntry,
-    SubstituteRecommendation,
-    BackorderProposal,
-)
 from backend.app.schemas.customer import (
     CustomerBase,
-    CustomerResponse,
     CustomerHistoryStats,
+    CustomerResponse,
     OrderHistoryEntry,
 )
+from backend.app.schemas.order import OrderSummaryResponse, ProcessOrderRequest
+from backend.app.schemas.order_state import (
+    AddressState,
+    AgentLogEntry,
+    BackorderProposal,
+    OrderItemState,
+    OrderState,
+    PaymentState,
+    SubstituteRecommendation,
+)
 from backend.app.schemas.product import ProductBase, ProductResponse
-from backend.app.schemas.order import ProcessOrderRequest, OrderSummaryResponse
 
 __all__ = [
     "OrderState",
