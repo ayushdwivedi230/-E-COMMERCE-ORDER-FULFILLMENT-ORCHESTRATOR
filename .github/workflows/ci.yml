@@ -221,6 +221,10 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test
 
+      - name: Dump Docker Compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
+
       - name: Tear down Docker Compose stack
         if: always()
         run: docker compose down -v

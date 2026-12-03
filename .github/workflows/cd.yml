@@ -87,7 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ inputs.environment || 'production' }}
-      url: ${{ secrets.LIVE_API_URL }}
+      url: ${{ vars.LIVE_API_URL }}
 
     steps:
       - name: Checkout repository
@@ -145,7 +145,7 @@ jobs:
       packages: write
     environment:
       name: ${{ inputs.environment || 'production' }}
-      url: ${{ secrets.LIVE_API_URL }}
+      url: ${{ vars.LIVE_API_URL }}
 
     steps:
       - name: Checkout repository
