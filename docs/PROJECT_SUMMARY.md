@@ -8,7 +8,7 @@
 
 ## Verified Project Metrics
 
-- **Backend Automated Suite:** `380 passed, 1 skipped` (`test_concurrency_postgres.py` runs exclusively when `TEST_DATABASE_URL` points to PostgreSQL, including 20x back-to-back runs in CI) with **83.03% line coverage** across `3,188` statements (`--cov-fail-under=80` enforced in CI).
+- **Backend Automated Suite:** `380 passed, 1 skipped` (`test_concurrency_postgres.py` runs exclusively when `TEST_DATABASE_URL` points to PostgreSQL, including 20x back-to-back runs in CI) with **83.17% line coverage** across `3,190` statements (`--cov-fail-under=80` enforced in CI).
 - **LLM Safety Eval Suite:** `37` deterministic offline eval test runs covering fraud explanation faithfulness, customer notification amount/PII checks, prompt-injection resistance, malformed/contradictory LLM rejection fallbacks, and provider selection.
 - **Frontend Suite:** `3` Vitest unit tests (`api.test.ts`), `oxlint`, `tsc -b --noEmit`, Vite bundle build, and `2` Playwright E2E flows against Docker Compose.
 - **HTTP Load Benchmark (100 concurrent requests @ 4 threads, starting stock 45):** `100 / 100` HTTP 200 (`0` 5xx), exact `45` dispatched / `55` out-of-stock (`0` remaining, zero oversell), `p50 = 614.38 ms`, `p95 = 1391.06 ms`, `p99 = 2477.87 ms`, `5.57 req/s` end-to-end synchronous fulfillment throughput.
@@ -22,7 +22,7 @@
 2. Eliminated overselling under contention using canonical SKU lock ordering (`SELECT ... FOR UPDATE`), conditional SQL stock updates, `CHECK (stock_quantity >= 0)`, and `UNIQUE (order_id, sku)` constraints—verified with **0 oversells** across both a **100-request HTTP load benchmark** (45/45 exact dispatch) and a 50-thread parallel PostgreSQL contention suite.
 3. Implemented asynchronous **HTTP 202** Celery + Redis order processing with exponential backoff retries (`DEAD_LETTER` state), `Idempotency-Key` SHA-256 deduplication, and a **Transactional Outbox** (`outbox` + `delivered_notifications`) preventing duplicate/lost notifications across crash replays.
 4. Secured all order and compliance APIs with **Argon2id + JWT** access/refresh tokens, role-based access control (`customer`, `fraud_auditor`, `admin`), sliding-window rate limiting, and **37 offline LLM safety evals** validating PII scrubbing, prompt-injection neutralization, and deterministic template fallbacks.
-5. Built end-to-end DevSecOps pipelines across GitHub Actions (**Python 3.11/3.12 matrix**, **83.03% backend test coverage** gate, **380 passing backend tests**, Vitest, Playwright E2E on Docker Compose, `pip-audit`, `npm audit`, CodeQL, Gitleaks, GHCR pushes, Render deploy hook + live smoke test).
+5. Built end-to-end DevSecOps pipelines across GitHub Actions (**Python 3.11/3.12 matrix**, **83.17% backend test coverage** gate, **380 passing backend tests**, Vitest, Playwright E2E on Docker Compose, `pip-audit`, `npm audit`, CodeQL, Gitleaks, GHCR pushes, Render deploy hook + live smoke test).
 
 ---
 

@@ -726,16 +726,20 @@ def draft_customer_notification(order_state: OrderState) -> NotificationDraft:
 
     if settings.ENABLE_LLM_REASONING:
         verified_total = order_state.final_amount or order_state.subtotal or Decimal("0.00")
+        llm_status = "DISPATCHED" if intent == "CONFIRMED" else ("HELD" if intent == "HELD_FRAUD" else intent)
+        safe_hold_context = None if intent == "HELD_FRAUD" else order_state.hold_reason
         llm_draft = get_llm_client().generate_notification_draft(
             order_id=order_id,
-            status=intent,
+            status=llm_status,
             verified_total=verified_total,
             customer_name=customer_name,
-            hold_reason=order_state.hold_reason,
+            hold_reason=safe_hold_context,
         )
-        body = llm_draft.body
-        if intent != "CONFIRMED":
-            subject = llm_draft.subject
+        if intent == "HELD_FRAUD":
+            # Keep neutral security wording; append copy without exposing fraud scores/rules.
+            body = f"{body}\n\nSummary Note: {llm_draft.body}"
+        else:
+            body = f"{body}\n\n{llm_draft.body}"
 
     return NotificationDraft(
         channel="EMAIL_AND_SMS",

@@ -3,7 +3,7 @@
 [![CI](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/ci.yml/badge.svg)](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/codeql.yml/badge.svg)](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/codeql.yml)
 [![Gitleaks](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/secret-scan.yml/badge.svg)](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/secret-scan.yml)
-![Coverage](https://img.shields.io/badge/coverage-83.03%25-brightgreen)
+![Coverage](https://img.shields.io/badge/coverage-83.17%25-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **OrderFlow** is a production-grade, asynchronous multi-agent order fulfillment platform built with **FastAPI**, **PostgreSQL 16**, **Celery + Redis**, **SQLAlchemy 2.0**, and **React 19 + TypeScript** — combining strict ACID inventory locks, Saga compensation rollbacks, transactional outbox notifications, Argon2/JWT RBAC, Prometheus/Grafana observability, and strictly bounded LLM explanations.
@@ -181,7 +181,7 @@ Seeded local accounts (`seed_data.py`): `admin@orderflow.local` (`AdminPassword1
 
 ## Testing, Benchmarks & Further Reading
 
-- **Backend Tests (`380 passed`, `83.03%` coverage):** `pytest backend/tests -v --cov=backend/app --cov-fail-under=80`
+- **Backend Tests (`380 passed`, `83.17%` coverage):** `pytest backend/tests -v --cov=backend/app --cov-fail-under=80`
 - **LLM Safety Evals (`37` cases):** `pytest backend/tests/evals -v`
 - **PostgreSQL 50-Thread Contention:** `TEST_DATABASE_URL=postgresql://... pytest backend/tests/integrity/test_concurrency_postgres.py -m concurrency`
 - **Frontend Unit Tests:** `cd frontend && npm test`
