@@ -1,9 +1,21 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, RefreshCw } from "lucide-react";
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { fetchDashboardAnalytics } from "../api";
-import type { DashboardAnalytics } from "../types";
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { ApiError, fetchDashboardAnalytics } from "../api";
+import { queryKeys } from "../api/queryClient";
+import {
+  Badge,
   Button,
   EmptyState,
   ErrorState,
@@ -17,163 +29,218 @@ import {
 interface DashboardPageProps {
   onViewOrder: (orderId: string) => void;
   onNavigateToFraud: () => void;
+  onNavigateToExceptions?: () => void;
+  onRequireAuth?: () => void;
 }
 
-const ENTERPRISE_STATUS_COLORS = ["#284B78", "#15803D", "#B45309", "#B91C1C", "#2563EB"];
+const EXCEPTION_BAR_COLOR = "#B45309";
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   onViewOrder,
   onNavigateToFraud,
+  onNavigateToExceptions,
+  onRequireAuth,
 }) => {
-  const [data, setData] = useState<DashboardAnalytics | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: queryKeys.dashboardAnalytics,
+    queryFn: ({ signal }) => fetchDashboardAnalytics(signal),
+    refetchInterval: 30_000,
+  });
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetchDashboardAnalytics();
-      setData(res);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load operational metrics");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const isAuthError =
+    error instanceof ApiError && (error.status === 401 || error.status === 403);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchDashboardAnalytics()
-      .then((res) => {
-        if (!cancelled) {
-          setData(res);
-          setError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load operational metrics");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (loading && !data) {
+  if (isAuthError) {
     return (
-      <div className="space-y-6">
-        <Skeleton className="h-14 w-full" />
-        <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-          {[1, 2, 3, 4, 5, 6].map((i) => (
-            <Skeleton key={i} className="h-24 w-full" />
-          ))}
+      <div className="space-y-5">
+        <PageHeader
+          title="Operational Overview"
+          description="Protected operations telemetry for Administrators and Fraud Auditors."
+        />
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-6 flex items-center justify-between gap-4">
+          <div className="text-[13px] text-[var(--text-secondary)]">
+            {error instanceof Error ? error.message : "Sign in with a staff account to view operational analytics."}
+          </div>
+          {onRequireAuth && (
+            <Button size="sm" variant="primary" onClick={onRequireAuth}>
+              Sign In
+            </Button>
+          )}
         </div>
-        <Skeleton className="h-72 w-full" />
       </div>
     );
   }
 
-  if (error || !data) {
-    return <ErrorState message={error || "Metrics unavailable"} onRetry={loadData} />;
+  if (error) {
+    return (
+      <div className="space-y-5">
+        <PageHeader title="Operational Overview" />
+        <ErrorState
+          message={error instanceof Error ? error.message : "Failed to load operational telemetry"}
+          onRetry={() => refetch()}
+        />
+      </div>
+    );
   }
 
+  if (isLoading || !data) {
+    return (
+      <div className="space-y-5">
+        <PageHeader
+          title="Operational Overview"
+          description="Real-time PostgreSQL order lifecycle metrics, exceptions, and risk telemetry."
+        />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-28 w-full" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <Skeleton className="h-72 w-full" />
+          <Skeleton className="h-72 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  const dailySeries = data.daily_throughput ?? [];
+  const exceptionSeries = data.exception_breakdown ?? [];
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Operations Overview"
-        description="Real-time order throughput, settlement revenue, and fraud escalation telemetry."
+        title="Operational Overview"
+        description="Real database aggregations for order throughput, fulfillment exceptions, deterministic risk scores, and outbox delivery."
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={loading}
-            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-            onClick={loadData}
-          >
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {onNavigateToExceptions && (
+              <Button size="sm" variant="secondary" onClick={onNavigateToExceptions}>
+                Exceptions Queue
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={isFetching}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => refetch()}
+            >
+              Refresh
+            </Button>
+          </div>
         }
       />
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-        <MetricCard label="Total Orders" value={data.total_orders} sublabel="All recorded submissions" />
+      {/* Primary KPI Row (zero fabricated deltas) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <MetricCard
+          label="Total Orders"
+          value={data.total_orders}
+          sublabel={`${data.pending_orders} currently in flight`}
+        />
         <MetricCard
           label="Dispatched"
           value={data.completed_orders}
+          sublabel={`Avg order value $${Number(data.average_order_value || 0).toFixed(2)}`}
           tone="success"
-          sublabel="Fulfilled shipments"
         />
         <MetricCard
-          label="Held Queue"
+          label="Held & Stock Exceptions"
           value={data.held_orders}
+          sublabel={`${data.fraud_stats.escalation_rate}% fraud escalation rate`}
           tone={data.held_orders > 0 ? "warning" : "default"}
-          sublabel="Click to inspect queue"
-          onClick={onNavigateToFraud}
         />
         <MetricCard
-          label="In Progress"
-          value={data.pending_orders}
+          label="Dispatched Revenue"
+          value={`$${Number(data.total_revenue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+          sublabel={
+            data.retry_stats
+              ? `${data.retry_stats.retried_orders} retried · ${data.retry_stats.outbox_pending} outbox pending`
+              : undefined
+          }
           tone="info"
-          sublabel="Queued or retrying"
-        />
-        <MetricCard
-          label="Settled Volume"
-          value={`$${Number(data.total_revenue || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-          sublabel="Verified Decimal sum"
-        />
-        <MetricCard
-          label="Avg Order Value"
-          value={`$${Number(data.average_order_value || 0).toFixed(2)}`}
-          sublabel={`Escalation ${Number(data.fraud_stats.escalation_rate || 0).toFixed(1)}%`}
         />
       </div>
 
-      {/* Charts & Compliance Breakdown */}
+      {/* Real Throughput & Exception Visualizations */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Daily Throughput (Real Dates from Order.created_at) */}
         <div className="lg:col-span-7 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)]">
           <SectionHeader
-            title="Order Lifecycle Distribution"
-            description="Volume segmented by current database state."
+            title="Daily Order Throughput"
+            description="Persisted orders grouped by creation date (Dispatched vs Exceptions, unit: orders/day)."
             className="mb-4"
           />
-          {data.status_distribution.length === 0 ? (
-            <EmptyState title="No order distribution data" description="Submit orders to populate metrics." />
+          {dailySeries.length === 0 ? (
+            <EmptyState
+              title="No throughput history yet"
+              description="Submit or load orders to plot daily throughput from persisted timestamps."
+            />
           ) : (
-            <div className="h-60 w-full">
+            <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.status_distribution} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fill: "#64748B", fontSize: 11 }}
-                    axisLine={{ stroke: "#E2E8F0" }}
-                    tickLine={false}
-                  />
+                <BarChart data={dailySeries} margin={{ top: 6, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-default)" vertical={false} />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
                   <YAxis
                     allowDecimals={false}
-                    tick={{ fill: "#64748B", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
+                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
                   />
                   <Tooltip
                     contentStyle={{
                       backgroundColor: "var(--bg-surface)",
-                      borderColor: "var(--border-default)",
+                      border: "1px solid var(--border-default)",
                       borderRadius: "6px",
                       fontSize: "12px",
                     }}
                   />
-                  <Bar dataKey="value" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                    {data.status_distribution.map((entry, index) => (
-                      <Cell
-                        key={entry.name}
-                        fill={ENTERPRISE_STATUS_COLORS[index % ENTERPRISE_STATUS_COLORS.length]}
-                      />
+                  <Legend wrapperStyle={{ fontSize: "12px" }} />
+                  <Bar dataKey="dispatched" name="Dispatched" fill="#15803D" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="exceptions" name="Exceptions / Holds" fill="#B45309" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        {/* Deterministic Risk Distribution */}
+        <div className="lg:col-span-5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)]">
+          <SectionHeader
+            title="Fraud Risk Tier Distribution"
+            description={`Evaluated orders: ${data.fraud_stats.total_evaluated} · Mean score: ${data.fraud_stats.average_fraud_score}/100`}
+            className="mb-4"
+            actions={
+              <Button size="sm" variant="ghost" onClick={onNavigateToFraud}>
+                Review Queue
+              </Button>
+            }
+          />
+          {data.fraud_stats.total_evaluated === 0 ? (
+            <EmptyState title="No fraud evaluations recorded yet" />
+          ) : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={data.risk_distribution}
+                  margin={{ top: 6, right: 12, left: 0, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-default)" vertical={false} />
+                  <XAxis dataKey="tier" tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "var(--bg-surface)",
+                      border: "1px solid var(--border-default)",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Bar dataKey="count" name="Orders" radius={[4, 4, 0, 0]}>
+                    {data.risk_distribution.map((entry, idx) => (
+                      <Cell key={idx} fill={entry.color} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -181,115 +248,89 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           )}
         </div>
-
-        {/* Fraud Risk Screening Panel */}
-        <div className="lg:col-span-5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] flex flex-col justify-between">
-          <div>
-            <SectionHeader
-              title="Fraud Screening Breakdown"
-              description="Deterministic risk tier counts across evaluated orders."
-              actions={
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-                  onClick={onNavigateToFraud}
-                >
-                  Review Queue
-                </Button>
-              }
-              className="mb-4"
-            />
-            <div className="space-y-3 text-[13px]">
-              <div className="flex items-center justify-between py-2 border-b border-[var(--border-default)]">
-                <span className="text-[var(--text-secondary)]">Evaluated Orders</span>
-                <span className="font-semibold tabular-nums">{data.fraud_stats.total_evaluated}</span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-[var(--border-default)]">
-                <span className="text-[var(--text-secondary)]">Low Risk (0–29)</span>
-                <span className="font-semibold text-[var(--status-success)] tabular-nums">
-                  {data.fraud_stats.low_risk_count}
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-[var(--border-default)]">
-                <span className="text-[var(--text-secondary)]">Medium Risk (30–69)</span>
-                <span className="font-semibold text-[var(--status-warning)] tabular-nums">
-                  {data.fraud_stats.medium_risk_count}
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-2 border-b border-[var(--border-default)]">
-                <span className="text-[var(--text-secondary)]">High Risk Held (70–100)</span>
-                <span className="font-semibold text-[var(--status-error)] tabular-nums">
-                  {data.fraud_stats.high_risk_count}
-                </span>
-              </div>
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--text-secondary)]">Mean Risk Score</span>
-                <span className="font-mono font-semibold tabular-nums">
-                  {Number(data.fraud_stats.average_fraud_score || 0).toFixed(1)} / 100
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
       </div>
 
-      {/* Recent Agent Activity Log */}
-      <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)]">
-        <SectionHeader
-          title="Recent Execution Events"
-          description="Latest persisted transitions and agent audit records."
-          className="mb-4"
-        />
+      {/* Exception Category Breakdown & Live Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)]">
+          <SectionHeader
+            title="Failure & Exception Breakdown"
+            description="Orders currently in non-dispatched exception or retry states."
+            className="mb-4"
+          />
+          {exceptionSeries.every((e) => e.count === 0) ? (
+            <EmptyState title="Zero open exceptions" description="All recorded orders fulfilled cleanly." />
+          ) : (
+            <div className="h-60">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={exceptionSeries}
+                  layout="vertical"
+                  margin={{ top: 4, right: 16, left: 20, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-default)" horizontal={false} />
+                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
+                  <YAxis
+                    type="category"
+                    dataKey="label"
+                    width={126}
+                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "var(--bg-surface)",
+                      border: "1px solid var(--border-default)",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Bar dataKey="count" name="Orders" fill={EXCEPTION_BAR_COLOR} radius={[0, 4, 4, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
 
-        {data.recent_activity.length === 0 ? (
-          <EmptyState title="No recent events" description="Processed pipeline transitions will appear here." />
-        ) : (
-          <div className="overflow-x-auto border border-[var(--border-default)] rounded-[6px]">
-            <table className="w-full text-left border-collapse text-[13px]">
-              <thead>
-                <tr className="border-b border-[var(--border-default)] bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)]">
-                  <th className="py-2.5 px-4">Order ID</th>
-                  <th className="py-2.5 px-4">Agent</th>
-                  <th className="py-2.5 px-4">Action</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4">Summary</th>
-                  <th className="py-2.5 px-4 text-right">Duration</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-default)]">
-                {data.recent_activity.map((ev) => (
-                  <tr key={ev.id} className="hover:bg-[var(--bg-hover)]">
-                    <td className="py-2.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() => onViewOrder(ev.order_id)}
-                        className="font-mono text-[12px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
-                      >
+        <div className="lg:col-span-7 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)]">
+          <SectionHeader
+            title="Recent Agent Execution Feed"
+            description="Latest persisted agent actions from agent_logs."
+            className="mb-3"
+          />
+          {data.recent_activity.length === 0 ? (
+            <EmptyState title="No recent agent activity" />
+          ) : (
+            <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px] max-h-60 overflow-y-auto">
+              {data.recent_activity.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={() => onViewOrder(ev.order_id)}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-[var(--accent-primary)]">
                         {ev.order_id}
-                      </button>
-                    </td>
-                    <td className="py-2.5 px-4 font-medium text-[var(--text-primary)]">
-                      {ev.agent_name}
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-[12px] text-[var(--text-secondary)]">
-                      {ev.action}
-                    </td>
-                    <td className="py-2.5 px-4">
+                      </span>
+                      <Badge tone="neutral">{ev.agent_name}</Badge>
                       <StatusBadge status={ev.status} />
-                    </td>
-                    <td className="py-2.5 px-4 text-[var(--text-secondary)] max-w-md truncate">
+                    </div>
+                    <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
                       {ev.message}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono text-[12px] tabular-nums text-[var(--text-muted)]">
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                       {ev.execution_time_ms} ms
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

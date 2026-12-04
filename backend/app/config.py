@@ -1,7 +1,7 @@
 import os
 from decimal import Decimal
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -91,6 +91,17 @@ class Settings(BaseSettings):
     AZURE_OPENAI_API_KEY: str = ""
     AZURE_OPENAI_ENDPOINT: str = ""
     AZURE_OPENAI_DEPLOYMENT_NAME: str = ""
+
+    # Operational UI / Demo Feature Flags
+    GRAFANA_URL: str = ""
+    DEMO_MODE_ENABLED: Optional[bool] = None
+
+    @property
+    def is_demo_enabled(self) -> bool:
+        """Demo mode defaults ON outside production and OFF in production unless explicitly overridden."""
+        if self.DEMO_MODE_ENABLED is not None:
+            return bool(self.DEMO_MODE_ENABLED)
+        return self.APP_ENV.lower() != "production"
 
     @property
     def effective_celery_broker_url(self) -> str:

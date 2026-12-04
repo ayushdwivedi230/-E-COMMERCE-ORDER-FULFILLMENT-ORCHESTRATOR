@@ -1,7 +1,6 @@
-import React, { createContext, useCallback, useContext, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
-
-type ToastTone = "success" | "error" | "info";
+import { ToastContext, type ToastTone } from "./toastContext";
 
 interface ToastEntry {
   id: string;
@@ -9,14 +8,6 @@ interface ToastEntry {
   title: string;
   description?: string;
 }
-
-interface ToastContextValue {
-  pushToast: (tone: ToastTone, title: string, description?: string) => void;
-}
-
-const ToastContext = createContext<ToastContextValue>({
-  pushToast: () => {},
-});
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
@@ -28,10 +19,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const pushToast = useCallback(
     (tone: ToastTone, title: string, description?: string) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, tone, title, description }]);
+      setToasts((prev) => [...prev.slice(-1), { id, tone, title, description }]);
       window.setTimeout(() => {
         dismiss(id);
-      }, 4500);
+      }, 3000);
     },
     [dismiss],
   );
@@ -45,14 +36,14 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             toast.tone === "success"
               ? CheckCircle2
               : toast.tone === "error"
-              ? AlertCircle
-              : Info;
+                ? AlertCircle
+                : Info;
           const iconColor =
             toast.tone === "success"
               ? "text-[var(--status-success)]"
               : toast.tone === "error"
-              ? "text-[var(--status-error)]"
-              : "text-[var(--status-info)]";
+                ? "text-[var(--status-error)]"
+                : "text-[var(--status-info)]";
 
           return (
             <div
@@ -86,5 +77,3 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     </ToastContext.Provider>
   );
 };
-
-export const useToast = () => useContext(ToastContext);

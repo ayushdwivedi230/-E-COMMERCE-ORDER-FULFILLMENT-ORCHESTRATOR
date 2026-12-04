@@ -6,7 +6,13 @@ async function loginApi(
   request: any,
   email: string,
   password: string,
-): Promise<{ access_token: string; role: string; email: string; customer_id?: string | null }> {
+): Promise<{
+  access_token: string;
+  refresh_token?: string;
+  role: string;
+  email: string;
+  customer_id?: string | null;
+}> {
   const res = await request.post(`${API_URL}/api/auth/login`, {
     data: { email, password },
   });
@@ -14,8 +20,25 @@ async function loginApi(
   return res.json();
 }
 
+function injectSession(page: any, session: any) {
+  return page.addInitScript((sess: any) => {
+    window.localStorage.setItem("orderflow_access_token", sess.access_token);
+    if (sess.refresh_token) {
+      window.localStorage.setItem("orderflow_refresh_token", sess.refresh_token);
+    }
+    window.localStorage.setItem(
+      "orderflow_session_meta",
+      JSON.stringify({
+        role: sess.role,
+        email: sess.email,
+        customer_id: sess.customer_id ?? null,
+      }),
+    );
+  }, session);
+}
+
 test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
-  test("Customer places an order and views full execution timeline", async ({
+  test("Customer places a multi-item order, sees clean fulfillment timeline, and is blocked from internal routes", async ({
     page,
     request,
   }) => {
@@ -24,21 +47,13 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
       "customer@orderflow.local",
       "CustomerPassword123!",
     );
-
-    await page.addInitScript((sess) => {
-      window.localStorage.setItem("orderflow_access_token", sess.access_token);
-      window.localStorage.setItem(
-        "orderflow_session_meta",
-        JSON.stringify({
-          role: sess.role,
-          email: sess.email,
-          customer_id: sess.customer_id ?? null,
-        }),
-      );
-    }, customerSession);
+    await injectSession(page, customerSession);
 
     await page.goto("/#/create-order");
     await expect(page.locator("form")).toBeVisible();
+
+    // Multi-item preset adds 2 SKUs cleanly
+    await page.getByRole("button", { name: /Multi-Item Order/i }).click();
 
     const submitBtn = page.locator('button[type="submit"]');
     await expect(submitBtn).toBeEnabled();
@@ -47,15 +62,21 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     await expect(page.getByText(/DISPATCHED/i).first()).toBeVisible();
     await expect(page.getByText(/TRK-/).first()).toBeVisible();
 
-    // Navigate via Order Details button and verify timeline stages
+    // Navigate to Order Details and verify customer-safe fulfillment timeline (no internal agent dumps)
     const detailsBtn = page.getByRole("button", { name: /Deep Audit View/i });
     await expect(detailsBtn).toBeVisible();
     await detailsBtn.click();
-    await expect(page.getByText(/ValidationAgent/i).first()).toBeVisible();
-    await expect(page.getByText(/DispatchCoordinator/i).first()).toBeVisible();
+
+    await expect(page.getByText(/Fulfillment State Timeline/i)).toBeVisible();
+    await expect(page.getByText(/Order Line Items/i)).toBeVisible();
+    await expect(page.getByText(/Agent Execution Logs/i)).toHaveCount(0);
+
+    // Direct navigation to restricted admin route shows role access guard
+    await page.goto("/#/system-health");
+    await expect(page.getByText(/Access Restricted for Role/i)).toBeVisible();
   });
 
-  test("Auditor reviews and approves a held high-risk order", async ({
+  test("Auditor reviews and approves a held high-risk order with deterministic vs AI separation", async ({
     page,
     request,
   }) => {
@@ -105,21 +126,14 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
       "auditor@orderflow.local",
       "AuditorPassword123!",
     );
-    await page.addInitScript((sess) => {
-      window.localStorage.setItem("orderflow_access_token", sess.access_token);
-      window.localStorage.setItem(
-        "orderflow_session_meta",
-        JSON.stringify({
-          role: sess.role,
-          email: sess.email,
-          customer_id: sess.customer_id ?? null,
-        }),
-      );
-    }, auditorSession);
+    await injectSession(page, auditorSession);
 
     await page.goto("/#/fraud-review");
     await expect(page.getByText(heldOrder.order_id).first()).toBeVisible();
     await page.getByText(heldOrder.order_id).first().click();
+
+    await expect(page.getByText(/Deterministic Risk Evidence/i)).toBeVisible();
+    await expect(page.getByText(/ADVISORY ONLY/i)).toBeVisible();
 
     const approveBtn = page.getByRole("button", {
       name: /Approve & Resume Fulfillment/i,
@@ -141,5 +155,42 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     const finalOrder = await verifyRes.json();
     expect(finalOrder.status).toBe("DISPATCHED");
     expect(finalOrder.tracking_id).toMatch(/^TRK-/);
+  });
+
+  test("Admin inspects Inventory Drawer, Audit Explorer, Worker Queue, and System Health", async ({
+    page,
+    request,
+  }) => {
+    const adminSession = await loginApi(
+      request,
+      "admin@orderflow.local",
+      "AdminPassword123!",
+    );
+    await injectSession(page, adminSession);
+
+    // Ensure seeded demo fixtures exist for deterministic UI verification
+    const demoRes = await request.post(`${API_URL}/api/demo/load-fixtures`, {
+      headers: { Authorization: `Bearer ${adminSession.access_token}` },
+    });
+    expect(demoRes.ok()).toBeTruthy();
+
+    await page.goto("/#/inventory");
+    await expect(page.getByText("KB-MECH-RGB").first()).toBeVisible();
+    await page.getByText("HUB-USBC-8P").first().click();
+    await expect(page.getByText(/Reservation Ledger/i)).toBeVisible();
+
+    await page.goto("/#/audit-logs");
+    await expect(page.getByText(/Audit Log Explorer/i)).toBeVisible();
+    await page.getByRole("textbox", { name: "Order ID", exact: true }).fill("ORD-DEMO-DISP1");
+    await expect(page.getByText(/ORD-DEMO-DISP1/i).first()).toBeVisible();
+    await page.getByText(/ORD-DEMO-DISP1/i).first().locator("xpath=ancestor::tr").click();
+    await expect(page.getByText(/Sanitized Event Payload/i)).toBeVisible();
+
+    await page.goto("/#/worker-queue");
+    await expect(page.getByText(/Worker & Outbox Queue/i)).toBeVisible();
+
+    await page.goto("/#/system-health");
+    await expect(page.getByText(/FastAPI API/i)).toBeVisible();
+    await expect(page.getByText(/PostgreSQL \/ Primary DB/i)).toBeVisible();
   });
 });

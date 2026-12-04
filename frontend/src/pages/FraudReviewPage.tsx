@@ -1,12 +1,23 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ArrowRight, CheckCircle2, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRight,
+  CheckCircle2,
+  History,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import {
+  ApiError,
+  fetchAuditEvents,
   fetchCustomerMemory,
   fetchHeldOrders,
   overrideHeldOrder,
   rejectHeldOrder,
 } from "../api";
-import type { CustomerHistoryStats, HeldOrder } from "../types";
+import { queryKeys } from "../api/queryClient";
 import {
   Badge,
   Button,
@@ -15,9 +26,11 @@ import {
   ErrorState,
   Input,
   PageHeader,
+  SearchField,
   SectionHeader,
   Skeleton,
   StatusBadge,
+  Tabs,
   useToast,
 } from "../components/ui";
 
@@ -33,120 +46,137 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
   onRequireAuth,
 }) => {
   const { pushToast } = useToast();
-  const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
+  const qc = useQueryClient();
+
+  const [tab, setTab] = useState<"pending" | "history">("pending");
+  const [queueFilter, setQueueFilter] = useState("");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [customerStats, setCustomerStats] = useState<CustomerHistoryStats | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  const [actionLoading, setActionLoading] = useState<boolean>(false);
-  const [auditorNotes, setAuditorNotes] = useState<string>("");
-  const [confirmRejectOpen, setConfirmRejectOpen] = useState<boolean>(false);
+  const [auditorNotes, setAuditorNotes] = useState("");
+  const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
 
-  const loadQueue = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchHeldOrders();
-      setHeldOrders(data);
-      setSelectedOrderId((prev) => {
-        if (prev && data.some((o) => o.order_id === prev)) return prev;
-        return data.length > 0 ? data[0].order_id : null;
-      });
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load fraud review queue");
-    } finally {
-      setLoading(false);
+  const {
+    data: rawHeld = [],
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.heldOrders,
+    queryFn: ({ signal }) => fetchHeldOrders(signal),
+    refetchInterval: 20_000,
+  });
+
+  // Focus Fraud Review queue on fraud-escalated holds (HELD / HELD_FOR_REVIEW)
+  const fraudQueue = useMemo(() => {
+    const q = queueFilter.trim().toLowerCase();
+    return rawHeld
+      .filter((o) => o.status === "HELD" || o.status === "HELD_FOR_REVIEW")
+      .filter(
+        (o) =>
+          !q ||
+          o.order_id.toLowerCase().includes(q) ||
+          o.customer_id.toLowerCase().includes(q) ||
+          (o.customer_name || "").toLowerCase().includes(q),
+      );
+  }, [rawHeld, queueFilter]);
+
+  const effectiveSelectedId = useMemo(() => {
+    if (selectedOrderId && fraudQueue.some((o) => o.order_id === selectedOrderId)) {
+      return selectedOrderId;
     }
-  }, []);
+    return fraudQueue.length > 0 ? fraudQueue[0].order_id : null;
+  }, [fraudQueue, selectedOrderId]);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchHeldOrders()
-      .then((data) => {
-        if (cancelled) return;
-        setHeldOrders(data);
-        setSelectedOrderId((prev) => {
-          if (prev && data.some((o) => o.order_id === prev)) return prev;
-          return data.length > 0 ? data[0].order_id : null;
-        });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load fraud review queue");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const selectedOrder =
+    fraudQueue.find((o) => o.order_id === effectiveSelectedId) || null;
 
-  const selectedOrder = heldOrders.find((o) => o.order_id === selectedOrderId) || null;
-  const selectedCustomerId = selectedOrder?.customer_id;
+  const { data: customerStats } = useQuery({
+    queryKey: queryKeys.customerMemory(selectedOrder?.customer_id || "__none__"),
+    queryFn: ({ signal }) => fetchCustomerMemory(selectedOrder!.customer_id, signal),
+    enabled: Boolean(selectedOrder?.customer_id),
+    staleTime: 30_000,
+  });
 
-  useEffect(() => {
-    if (!selectedCustomerId) return;
-    let cancelled = false;
-    fetchCustomerMemory(selectedCustomerId)
-      .then((stats) => {
-        if (!cancelled) setCustomerStats(stats);
-      })
-      .catch(() => {
-        if (!cancelled) setCustomerStats(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedCustomerId]);
+  const { data: reviewHistory, isLoading: historyLoading } = useQuery({
+    queryKey: queryKeys.auditEvents({ tab: "fraud-history" }),
+    queryFn: ({ signal }) =>
+      fetchAuditEvents({ event_type: "ORDER_STATE", limit: 30, signal }),
+    enabled: tab === "history",
+  });
 
-  const handleApprove = async () => {
-    if (!selectedOrderId) return;
-    setActionLoading(true);
-    setStatusMessage(null);
-    try {
-      await overrideHeldOrder(selectedOrderId, auditorNotes || "Auditor manual verification passed");
-      const msg = `Order ${selectedOrderId} approved. Resumed pipeline: pricing applied & carrier tracking generated.`;
-      setStatusMessage({ type: "success", text: msg });
-      pushToast("success", `Approved ${selectedOrderId}`, "Stock re-reserved and order dispatched.");
-      setAuditorNotes("");
-      await loadQueue();
-      if (onRefreshMetrics) onRefreshMetrics();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to approve held order";
-      setStatusMessage({ type: "error", text: msg });
-      pushToast("error", "Approval Failed", msg);
-    } finally {
-      setActionLoading(false);
-    }
+  const fraudDecisionEvents = useMemo(() => {
+    if (!reviewHistory?.items) return [];
+    return reviewHistory.items.filter(
+      (ev) =>
+        ev.from_status === "HELD" ||
+        ev.from_status === "HELD_FOR_REVIEW" ||
+        ev.to_status === "REJECTED_FRAUD" ||
+        ev.to_status === "HELD",
+    );
+  }, [reviewHistory]);
+
+  const invalidateAfterDecision = async () => {
+    await qc.invalidateQueries({ queryKey: queryKeys.heldOrders });
+    await qc.invalidateQueries({ queryKey: ["orders"] });
+    await qc.invalidateQueries({ queryKey: ["audit"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.notifications });
+    if (onRefreshMetrics) onRefreshMetrics();
   };
 
-  const handleConfirmReject = async () => {
-    if (!selectedOrderId) return;
-    setActionLoading(true);
-    setStatusMessage(null);
-    try {
-      await rejectHeldOrder(selectedOrderId, auditorNotes || "Rejected by fraud compliance auditor");
-      const msg = `Order ${selectedOrderId} permanently rejected. Inventory reservation released.`;
+  const approveMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      overrideHeldOrder(orderId, auditorNotes.trim() || "Auditor manual verification passed"),
+    onSuccess: async (_, orderId) => {
+      const msg = `Order ${orderId} approved. Resumed pipeline: pricing applied & carrier tracking generated.`;
       setStatusMessage({ type: "success", text: msg });
-      pushToast("info", `Rejected ${selectedOrderId}`, "Order cancelled and reservations released.");
       setAuditorNotes("");
+      pushToast("success", `Approved ${orderId}`, "Stock re-reserved and order dispatched.");
+      await invalidateAfterDecision();
+    },
+    onError: async (err: unknown) => {
+      const isConflict = err instanceof ApiError && (err.status === 409 || err.status === 404);
+      const msg = isConflict
+        ? "Concurrent review conflict: another auditor already processed this order. Queue refreshed."
+        : err instanceof Error
+          ? err.message
+          : "Failed to approve held order";
+      setStatusMessage({ type: "error", text: msg });
+      pushToast("error", isConflict ? "Concurrent Modification" : "Approval Failed", msg);
+      if (isConflict) await refetch();
+    },
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      rejectHeldOrder(
+        orderId,
+        auditorNotes.trim() || "Rejected by fraud compliance auditor",
+      ),
+    onSuccess: async (_, orderId) => {
       setConfirmRejectOpen(false);
-      await loadQueue();
-      if (onRefreshMetrics) onRefreshMetrics();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to reject held order";
+      const msg = `Order ${orderId} permanently rejected. Inventory reservation released.`;
+      setStatusMessage({ type: "success", text: msg });
+      setAuditorNotes("");
+      pushToast("info", `Rejected ${orderId}`, "Order cancelled and reservations released.");
+      await invalidateAfterDecision();
+    },
+    onError: async (err: unknown) => {
+      setConfirmRejectOpen(false);
+      const isConflict = err instanceof ApiError && (err.status === 409 || err.status === 404);
+      const msg = isConflict
+        ? "Concurrent review conflict: order state changed before rejection completed."
+        : err instanceof Error
+          ? err.message
+          : "Failed to reject held order";
       setStatusMessage({ type: "error", text: msg });
       pushToast("error", "Rejection Failed", msg);
-    } finally {
-      setActionLoading(false);
-    }
-  };
+      if (isConflict) await refetch();
+    },
+  });
 
   const activeReview =
     selectedOrder && selectedOrder.fraud_reviews.length > 0
@@ -154,30 +184,44 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
       : null;
 
   const isAuthError =
-    error &&
-    (error.toLowerCase().includes("authentication") ||
-      error.toLowerCase().includes("not authorized"));
+    error instanceof ApiError
+      ? error.status === 401 || error.status === 403
+      : error instanceof Error &&
+        (error.message.toLowerCase().includes("authentication") ||
+          error.message.toLowerCase().includes("access denied"));
+
+  const isBusy = approveMutation.isPending || rejectMutation.isPending;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Fraud Escalation Review"
-        description="Inspect high-risk orders where deterministic screening released inventory reservations pending auditor clearance."
+        title="Fraud Escalation Console"
+        description="Evaluate deterministic fraud risk flags alongside non-authoritative AI summaries, inspect customer history, and commit auditable compliance decisions."
         meta={
-          <Badge tone={heldOrders.length > 0 ? "error" : "success"} mono>
-            {heldOrders.length} HELD
+          <Badge tone={fraudQueue.length > 0 ? "error" : "success"} mono>
+            {fraudQueue.length} HELD
           </Badge>
         }
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={loading}
-            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-            onClick={loadQueue}
-          >
-            Refresh Queue
-          </Button>
+          <div className="flex items-center gap-2">
+            <Tabs
+              value={tab}
+              onChange={(v) => setTab(v as "pending" | "history")}
+              items={[
+                { id: "pending", label: `Pending (${fraudQueue.length})` },
+                { id: "history", label: "Review History" },
+              ]}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={isFetching}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => refetch()}
+            >
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -199,7 +243,9 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
             <div className="text-sm font-semibold text-[var(--text-primary)]">
               Fraud Auditor or Admin Access Required
             </div>
-            <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">{error}</p>
+            <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+              {error instanceof Error ? error.message : "Protected compliance endpoint"}
+            </p>
           </div>
           {onRequireAuth && (
             <Button variant="primary" size="sm" onClick={onRequireAuth}>
@@ -207,57 +253,129 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
             </Button>
           )}
         </div>
+      ) : tab === "history" ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-4">
+          <SectionHeader
+            title="Immutable Fraud & Escalation Audit Trail"
+            description="Persisted state transitions involving HELD, FRAUD_CHECKED overrides, and REJECTED_FRAUD closures."
+          />
+          {historyLoading ? (
+            <Skeleton className="h-56 w-full" />
+          ) : fraudDecisionEvents.length === 0 ? (
+            <EmptyState
+              title="No historical fraud decisions recorded"
+              icon={<History className="w-6 h-6" />}
+            />
+          ) : (
+            <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+              {fraudDecisionEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => onViewOrderDetails && onViewOrderDetails(ev.entity_id)}
+                        className="font-mono font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {ev.entity_id}
+                      </button>
+                      {ev.from_status && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {ev.from_status} →
+                        </span>
+                      )}
+                      <StatusBadge status={ev.to_status} />
+                      <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                        {ev.actor}
+                      </span>
+                    </div>
+                    {ev.reason && (
+                      <p className="text-[12px] text-[var(--text-secondary)]">{ev.reason}</p>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       ) : error ? (
-        <ErrorState message={error} onRetry={loadQueue} />
-      ) : loading && heldOrders.length === 0 ? (
+        <ErrorState
+          message={error instanceof Error ? error.message : "Failed to load fraud queue"}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
         <Skeleton className="h-64 w-full" />
-      ) : heldOrders.length === 0 ? (
+      ) : fraudQueue.length === 0 && !queueFilter ? (
         <EmptyState
           title="Escalation queue is clear"
-          description="No orders are currently held for fraud review."
+          description="No orders are currently held for fraud compliance review."
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left Queue List */}
+          {/* Left Queue Panel */}
           <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] overflow-hidden shadow-[var(--shadow-subtle)]">
-            <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--bg-hover)] text-[12px] font-semibold text-[var(--text-secondary)]">
-              Held Orders ({heldOrders.length})
+            <div className="p-3 border-b border-[var(--border-default)] bg-[var(--bg-hover)] space-y-2">
+              <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center justify-between">
+                <span>Held Orders Queue ({fraudQueue.length})</span>
+              </div>
+              <SearchField
+                value={queueFilter}
+                onChange={setQueueFilter}
+                onSubmit={() => {}}
+                placeholder="Filter by order or customer..."
+              />
             </div>
-            <div className="divide-y divide-[var(--border-default)]">
-              {heldOrders.map((order) => {
-                const isSelected = order.order_id === selectedOrderId;
-                return (
-                  <button
-                    key={order.order_id}
-                    type="button"
-                    onClick={() => setSelectedOrderId(order.order_id)}
-                    className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? "bg-[var(--accent-tint)] border-l-2 border-l-[var(--accent-primary)]"
-                        : "hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                        {order.order_id}
-                      </span>
-                      <Badge tone="error" mono>
-                        {order.fraud_score}/100
-                      </Badge>
-                    </div>
-                    <div className="text-[13px] font-medium text-[var(--text-primary)] mt-1">
-                      {order.customer_name || order.customer_id}
-                    </div>
-                    <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
-                      {order.hold_reason || "Escalated for compliance review"}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+
+            {fraudQueue.length === 0 ? (
+              <div className="p-5 text-center text-[12px] text-[var(--text-secondary)]">
+                No queued holds match &ldquo;{queueFilter}&rdquo;.
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-default)] max-h-[600px] overflow-y-auto">
+                {fraudQueue.map((order) => {
+                  const isSelected = order.order_id === effectiveSelectedId;
+                  return (
+                    <button
+                      key={order.order_id}
+                      type="button"
+                      onClick={() => setSelectedOrderId(order.order_id)}
+                      className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
+                        isSelected
+                          ? "bg-[var(--accent-tint)] border-l-2 border-l-[var(--accent-primary)]"
+                          : "hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                          {order.order_id}
+                        </span>
+                        <Badge tone="error" mono>
+                          {order.fraud_score}/100
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)] mt-1">
+                        <span className="truncate">{order.customer_name || order.customer_id}</span>
+                        <span className="font-mono text-[12px] tabular-nums">
+                          ${Number(order.total_amount || 0).toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                        {order.hold_reason || "Escalated for compliance review"}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Right Audit Console */}
+          {/* Center / Right Evidence & Decision Console */}
           <div className="lg:col-span-8">
             {selectedOrder ? (
               <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-5">
@@ -270,7 +388,10 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                       <StatusBadge status={selectedOrder.status} />
                     </div>
                     <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                      Customer: {selectedOrder.customer_name || "Unknown"} ({selectedOrder.customer_id})
+                      Customer: {selectedOrder.customer_name || "Unknown"} ({selectedOrder.customer_id}) · Value{" "}
+                      <span className="font-mono font-semibold text-[var(--text-primary)]">
+                        ${Number(selectedOrder.total_amount || 0).toFixed(2)}
+                      </span>
                     </div>
                   </div>
                   {onViewOrderDetails && (
@@ -285,7 +406,7 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                   )}
                 </div>
 
-                {/* Risk Metrics Row */}
+                {/* Risk Metrics Strip */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="border border-[var(--border-default)] rounded-[6px] p-3">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
@@ -297,40 +418,54 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                   </div>
                   <div className="border border-[var(--border-default)] rounded-[6px] p-3">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
-                      Risk Tier & Action
+                      Rule Tier
                     </div>
                     <div className="text-[14px] font-semibold text-[var(--text-primary)] mt-1.5">
-                      {activeReview?.risk_level || "HIGH"} — Escalated
+                      {activeReview?.risk_level || "HIGH"} — Held for Review
                     </div>
                   </div>
                   <div className="border border-[var(--border-default)] rounded-[6px] p-3">
                     <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
-                      Prior Suspicious Orders
+                      Customer Chargebacks / Risk
                     </div>
                     <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--text-primary)] mt-1">
-                      {customerStats ? customerStats.suspicious_orders : "—"}
+                      {customerStats ? `${customerStats.suspicious_orders} / ${customerStats.total_orders}` : "—"}
                     </div>
                   </div>
                 </div>
 
-                {/* Trigger & Bounded LLM Summary */}
-                <div className="space-y-3">
+                {/* Authoritative Deterministic Evidence vs Non-Authoritative AI Summary */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="border border-[var(--status-error-border)] bg-[var(--status-error-bg)] rounded-[6px] p-3.5 text-[13px]">
-                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-error)] mb-1">
-                      <ShieldAlert className="w-4 h-4" />
-                      Escalation Trigger
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-error)]">
+                        <ShieldAlert className="w-4 h-4" />
+                        Deterministic Risk Evidence
+                      </span>
+                      <Badge tone="error" mono>
+                        AUTHORITATIVE
+                      </Badge>
                     </div>
-                    <p className="text-[var(--text-primary)]">
+                    <p className="text-[var(--text-primary)] text-[12px] leading-relaxed">
                       {selectedOrder.hold_reason || "Fraud risk threshold exceeded."}
                     </p>
                   </div>
 
-                  {activeReview?.ai_explanation && (
-                    <div className="border border-[var(--border-default)] bg-[var(--bg-hover)] rounded-[6px] p-3.5 text-[13px]">
-                      <SectionHeader title="Auditor Risk Summary" className="mb-1" />
-                      <p className="text-[var(--text-secondary)]">{activeReview.ai_explanation}</p>
+                  <div className="border border-[var(--border-default)] bg-[var(--bg-hover)] rounded-[6px] p-3.5 text-[13px]">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                        <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+                        AI-Assisted Context Summary
+                      </span>
+                      <Badge tone="neutral" mono>
+                        ADVISORY ONLY
+                      </Badge>
                     </div>
-                  )}
+                    <p className="text-[var(--text-secondary)] text-[12px] leading-relaxed">
+                      {activeReview?.ai_explanation ||
+                        "No supplemental AI narrative attached to this hold. Rely on deterministic factors and customer history above."}
+                    </p>
+                  </div>
                 </div>
 
                 {/* Prior Order History */}
@@ -371,7 +506,7 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                 {/* Decision Controls */}
                 <div className="pt-4 border-t border-[var(--border-default)] space-y-3">
                   <Input
-                    label="Auditor Decision Rationale"
+                    label="Auditor Decision Rationale (Persisted to order_events & FraudReview)"
                     value={auditorNotes}
                     onChange={(e) => setAuditorNotes(e.target.value)}
                     placeholder="Identity verified via phone confirmation; payment approved."
@@ -379,16 +514,18 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <Button
                       variant="primary"
-                      loading={actionLoading}
+                      loading={approveMutation.isPending}
+                      disabled={isBusy}
                       leftIcon={<CheckCircle2 className="w-4 h-4" />}
-                      onClick={handleApprove}
+                      onClick={() => approveMutation.mutate(selectedOrder.order_id)}
                       className="flex-1"
                     >
                       Approve & Resume Fulfillment
                     </Button>
                     <Button
                       variant="danger"
-                      loading={actionLoading}
+                      loading={rejectMutation.isPending}
+                      disabled={isBusy}
                       leftIcon={<XCircle className="w-4 h-4" />}
                       onClick={() => setConfirmRejectOpen(true)}
                       className="flex-1"
@@ -399,7 +536,10 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
                 </div>
               </div>
             ) : (
-              <EmptyState title="Select a held order" description="Choose an order from the queue to inspect." />
+              <EmptyState
+                title="Select a held order"
+                description="Choose an order from the queue to inspect evidence."
+              />
             )}
           </div>
         </div>
@@ -408,12 +548,14 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
       <ConfirmDialog
         open={confirmRejectOpen}
         onClose={() => setConfirmRejectOpen(false)}
-        onConfirm={handleConfirmReject}
-        title={`Reject Order ${selectedOrderId || ""}`}
+        onConfirm={() => {
+          if (effectiveSelectedId) rejectMutation.mutate(effectiveSelectedId);
+        }}
+        title={`Reject Order ${effectiveSelectedId || ""}`}
         message="This transitions the order to REJECTED_FRAUD, keeps inventory reservations released, and records an outbox cancellation notice."
         confirmLabel="Reject Permanently"
         danger
-        loading={actionLoading}
+        loading={rejectMutation.isPending}
       />
     </div>
   );

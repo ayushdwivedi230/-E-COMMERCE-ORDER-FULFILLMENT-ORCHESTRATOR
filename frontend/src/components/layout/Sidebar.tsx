@@ -1,27 +1,21 @@
 import React from "react";
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Boxes,
   FileText,
+  Layers,
   LayoutDashboard,
   PackageSearch,
   PanelLeftClose,
   PanelLeftOpen,
   PlusSquare,
+  ScrollText,
   ShieldAlert,
 } from "lucide-react";
+import { canAccessPage, getDefaultPageForRole, type NavPage } from "../../utils/rbac";
 import { OrderFlowLogo } from "./OrderFlowLogo";
-
-export type NavPage =
-  | "dashboard"
-  | "orders"
-  | "create-order"
-  | "inventory"
-  | "fraud-review"
-  | "order-details"
-  | "agents"
-  | "system-health";
 
 interface NavItem {
   id: NavPage;
@@ -54,14 +48,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   userRole,
 }) => {
-  const canViewFraudQueue = !userRole || userRole === "fraud_auditor" || userRole === "admin";
-
-  const groups: NavGroup[] = [
+  const allGroups: NavGroup[] = [
     {
       label: "WORKSPACE",
       items: [
         { id: "dashboard", label: "Overview", icon: LayoutDashboard },
-        { id: "orders", label: "Orders", icon: PackageSearch },
+        {
+          id: "orders",
+          label: userRole === "customer" ? "My Orders" : "Orders",
+          icon: PackageSearch,
+        },
         { id: "create-order", label: "Create Order", icon: PlusSquare },
         { id: "inventory", label: "Inventory", icon: Boxes },
       ],
@@ -69,27 +65,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       label: "OPERATIONS",
       items: [
-        ...(canViewFraudQueue
-          ? [
-              {
-                id: "fraud-review" as NavPage,
-                label: "Fraud Review",
-                icon: ShieldAlert,
-                badge: heldCount > 0 ? heldCount : undefined,
-              },
-            ]
-          : []),
+        {
+          id: "fraud-review",
+          label: "Fraud Review",
+          icon: ShieldAlert,
+          badge: heldCount > 0 ? heldCount : undefined,
+        },
+        { id: "exceptions", label: "Exceptions", icon: AlertTriangle },
         { id: "order-details", label: "Order Details", icon: FileText },
       ],
     },
     {
-      label: "SYSTEM",
+      label: "INFRASTRUCTURE",
       items: [
+        { id: "worker-queue", label: "Worker & Outbox", icon: Layers },
+        { id: "audit-logs", label: "Audit Explorer", icon: ScrollText },
         { id: "agents", label: "Agent Telemetry", icon: Bot },
         { id: "system-health", label: "System Health", icon: Activity },
       ],
     },
   ];
+
+  const groups = allGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => canAccessPage(userRole, item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   return (
     <aside
@@ -101,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-14 px-3.5 border-b border-[var(--border-default)] flex items-center justify-between">
         <button
           type="button"
-          onClick={() => onNavigate("dashboard")}
+          onClick={() => onNavigate(getDefaultPageForRole(userRole))}
           className="flex items-center text-left focus:outline-none cursor-pointer"
         >
           <OrderFlowLogo compact={collapsed} />
@@ -191,7 +193,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   isConnected ? "bg-[var(--status-success)]" : "bg-[var(--status-warning)]"
                 }`}
               />
-              {isConnected ? "Connected" : "Polling"}
+              {isConnected ? "Live WS" : "Adaptive"}
             </span>
           </>
         ) : (
@@ -199,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`w-2 h-2 rounded-full mx-auto ${
               isConnected ? "bg-[var(--status-success)]" : "bg-[var(--status-warning)]"
             }`}
-            title={isConnected ? "Event Stream Connected" : "Event Stream Polling"}
+            title={isConnected ? "Event Stream Live" : "Adaptive Query Polling"}
           />
         )}
       </div>

@@ -6,7 +6,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Response
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -17,16 +17,19 @@ from backend.app.api.auth import router as auth_router
 from backend.app.api.customers import router as customers_router
 from backend.app.api.dashboard import router as dashboard_router
 from backend.app.api.fraud_review import router as fraud_review_router
+from backend.app.api.operations import router as operations_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
 from backend.app.api.websocket import router as websocket_router
 from backend.app.config import settings
 from backend.app.database import SessionLocal, get_db, init_db
+from backend.app.models.user import User
 from backend.app.observability.logging import configure_json_logging
 from backend.app.observability.metrics import (
     refresh_database_gauges,
     render_prometheus_metrics,
 )
+from backend.app.security.auth import require_roles
 from backend.app.security.middleware import (
     CorrelationIdMiddleware,
     RateLimitMiddleware,
@@ -111,6 +114,7 @@ app.include_router(products_router)
 app.include_router(customers_router)
 app.include_router(agents_router)
 app.include_router(dashboard_router)
+app.include_router(operations_router)
 app.include_router(websocket_router)
 
 
@@ -175,7 +179,15 @@ def prometheus_metrics(db: Session = Depends(get_db)):
 
 
 @app.post("/api/seed")
-def reseed_database(db: Session = Depends(get_db)):
-    """Reset / re-seed sample customers, products, and RBAC accounts idempotently."""
+def reseed_database(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Reset / re-seed sample customers, products, and RBAC accounts idempotently (admin + demo mode only)."""
+    if not settings.is_demo_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo database seeding is disabled in production.",
+        )
     seed_database(db)
     return {"status": "SEEDED"}

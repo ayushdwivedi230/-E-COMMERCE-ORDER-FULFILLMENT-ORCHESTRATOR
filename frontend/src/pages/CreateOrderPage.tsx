@@ -1,13 +1,24 @@
-import React, { useEffect, useState } from "react";
-import { ArrowRight, Send } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Clock,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Trash2,
+  WifiOff,
+} from "lucide-react";
 import {
   createAsyncOrder,
+  createIdempotencyKey,
   fetchCustomers,
   fetchOrderDetails,
   fetchProducts,
   processOrder,
 } from "../api";
-import type { Customer, OrderState, Product } from "../types";
+import { queryKeys } from "../api/queryClient";
 import { AgentLogViewer } from "../components/AgentLogViewer";
 import { PipelineStepper } from "../components/PipelineStepper";
 import {
@@ -23,31 +34,55 @@ import {
   Tabs,
   useToast,
 } from "../components/ui";
+import type { AsyncOrderAccepted, OrderState } from "../types";
+
+interface LineItemDraft {
+  id: string;
+  sku: string;
+  quantity: number;
+}
 
 interface CreateOrderPageProps {
   initialSku?: string | null;
+  userRole?: string | null;
+  userCustomerId?: string | null;
   onOrderCreated?: (orderId: string) => void;
   onViewOrderDetails?: (orderId: string) => void;
   onRequireAuth?: () => void;
 }
 
+const TERMINAL_OR_HOLD_STATES = new Set([
+  "DISPATCHED",
+  "FAILED_VALIDATION",
+  "OUT_OF_STOCK",
+  "DEAD_LETTER",
+  "FAILED",
+  "CANCELLED",
+  "REJECTED_FRAUD",
+  "HELD",
+  "HELD_FOR_REVIEW",
+]);
+
 export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   initialSku,
+  userRole,
+  userCustomerId,
   onOrderCreated,
   onViewOrderDetails,
   onRequireAuth,
 }) => {
   const { pushToast } = useToast();
-  const [products, setProducts] = useState<Product[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const qc = useQueryClient();
+  const isStaff = userRole === "admin" || userRole === "fraud_auditor";
+  const isCustomer = userRole === "customer";
 
-  // Execution mode: synchronous full pipeline vs async 202 Celery queue
   const [execMode, setExecMode] = useState<"sync" | "async">("sync");
-
-  // Order Form State
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>("CUST-001");
-  const [selectedSku, setSelectedSku] = useState<string>(initialSku || "KB-MECH-RGB");
-  const [quantity, setQuantity] = useState<number>(1);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
+    userCustomerId || "CUST-001",
+  );
+  const [lineItems, setLineItems] = useState<LineItemDraft[]>([
+    { id: "line-1", sku: initialSku || "KB-MECH-RGB", quantity: 1 },
+  ]);
   const [couponCode, setCouponCode] = useState<string>("WELCOME10");
   const [shippingStreet, setShippingStreet] = useState<string>("742 Evergreen Terrace");
   const [shippingCity, setShippingCity] = useState<string>("Springfield");
@@ -56,43 +91,64 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const [billingMismatch, setBillingMismatch] = useState<boolean>(false);
   const [simulatedFailedAttempts, setSimulatedFailedAttempts] = useState<number>(0);
 
-  // Result State
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  // Preserved Idempotency-Key across retries of the same logical submission
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createIdempotencyKey());
   const [orderResult, setOrderResult] = useState<OrderState | null>(null);
-  const [asyncQueuedId, setAsyncQueuedId] = useState<string | null>(null);
-  const [asyncStatus, setAsyncStatus] = useState<string | null>(null);
+  const [asyncAccepted, setAsyncAccepted] = useState<AsyncOrderAccepted | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([fetchProducts(), fetchCustomers()])
-      .then(([prods, custs]) => {
-        if (cancelled) return;
-        setProducts(prods);
-        setCustomers(custs);
-        if (custs.length > 0) setSelectedCustomerId(custs[0].id);
-        if (initialSku) {
-          setSelectedSku(initialSku);
-        } else if (prods.length > 0) {
-          setSelectedSku(prods[0].sku);
-        }
-      })
-      .catch(() => {
-        // Initial catalog load fallback cleanly handled
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [initialSku]);
+  const { data: products = [] } = useQuery({
+    queryKey: queryKeys.products(),
+    queryFn: ({ signal }) => fetchProducts({ signal }),
+    staleTime: 30_000,
+  });
 
-  const applyPreset = (type: "dispatch" | "invalid_sku" | "fraud_hold" | "stock_shortage") => {
+  const { data: customers = [] } = useQuery({
+    queryKey: queryKeys.customers,
+    queryFn: ({ signal }) => fetchCustomers(signal),
+    enabled: Boolean(userRole),
+    staleTime: 30_000,
+  });
+
+  const effectiveCustomerId =
+    isCustomer && userCustomerId
+      ? userCustomerId
+      : customers.length > 0 && !customers.some((c) => c.id === selectedCustomerId)
+        ? customers[0].id
+        : selectedCustomerId;
+
+  // Adaptive polling for accepted asynchronous orders until terminal/hold state
+  const {
+    data: asyncDetails,
+    isError: asyncPollError,
+    error: asyncPollErrObj,
+  } = useQuery({
+    queryKey: queryKeys.orderDetails(asyncAccepted?.order_id || "__none__"),
+    queryFn: ({ signal }) => fetchOrderDetails(asyncAccepted!.order_id, signal),
+    enabled: Boolean(asyncAccepted?.order_id),
+    refetchInterval: (query) => {
+      const currentStatus = query.state.data?.status || asyncAccepted?.status;
+      if (currentStatus && TERMINAL_OR_HOLD_STATES.has(currentStatus)) {
+        return false;
+      }
+      return 1200;
+    },
+    retry: 2,
+  });
+
+  const refreshIdempotency = () => {
+    setIdempotencyKey(createIdempotencyKey());
+  };
+
+  const applyPreset = (type: "dispatch" | "multi_item" | "invalid_sku" | "fraud_hold" | "stock_shortage") => {
     setErrorMsg(null);
     setOrderResult(null);
-    setAsyncQueuedId(null);
+    setAsyncAccepted(null);
+    refreshIdempotency();
+
     if (type === "dispatch") {
-      setSelectedCustomerId("CUST-001");
-      setSelectedSku("KB-MECH-RGB");
-      setQuantity(1);
+      setSelectedCustomerId(isCustomer && userCustomerId ? userCustomerId : "CUST-001");
+      setLineItems([{ id: "line-1", sku: "KB-MECH-RGB", quantity: 1 }]);
       setCouponCode("WELCOME10");
       setShippingStreet("742 Evergreen Terrace");
       setShippingCity("Springfield");
@@ -100,17 +156,28 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
       setShippingZip("97477");
       setBillingMismatch(false);
       setSimulatedFailedAttempts(0);
+    } else if (type === "multi_item") {
+      setSelectedCustomerId(isCustomer && userCustomerId ? userCustomerId : "CUST-001");
+      setLineItems([
+        { id: "line-1", sku: "KB-MECH-RGB", quantity: 1 },
+        { id: "line-2", sku: "HUB-USBC-8P", quantity: 2 },
+      ]);
+      setCouponCode("SAVE20");
+      setShippingStreet("742 Evergreen Terrace");
+      setShippingCity("Springfield");
+      setShippingState("OR");
+      setShippingZip("97477");
+      setBillingMismatch(false);
+      setSimulatedFailedAttempts(0);
     } else if (type === "invalid_sku") {
-      setSelectedCustomerId("CUST-001");
-      setSelectedSku("NON-EXISTENT-SKU");
-      setQuantity(1);
+      setSelectedCustomerId(isCustomer && userCustomerId ? userCustomerId : "CUST-001");
+      setLineItems([{ id: "line-1", sku: "NON-EXISTENT-SKU", quantity: 1 }]);
       setCouponCode("");
       setBillingMismatch(false);
       setSimulatedFailedAttempts(0);
     } else if (type === "fraud_hold") {
-      setSelectedCustomerId("CUST-003");
-      setSelectedSku("MON-4K-27");
-      setQuantity(2);
+      if (!isCustomer) setSelectedCustomerId("CUST-003");
+      setLineItems([{ id: "line-1", sku: "MON-4K-27", quantity: 2 }]);
       setCouponCode("");
       setShippingStreet("PO Box 9999");
       setShippingCity("Key West");
@@ -119,118 +186,170 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
       setBillingMismatch(true);
       setSimulatedFailedAttempts(2);
     } else if (type === "stock_shortage") {
-      setSelectedCustomerId("CUST-001");
-      setSelectedSku("KB-MECH-RGB");
-      setQuantity(500);
+      setSelectedCustomerId(isCustomer && userCustomerId ? userCustomerId : "CUST-001");
+      setLineItems([{ id: "line-1", sku: "MON-CRV-32", quantity: 1 }]);
       setCouponCode("");
       setBillingMismatch(false);
       setSimulatedFailedAttempts(0);
     }
   };
 
-  const handleRunPipeline = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsProcessing(true);
-    setErrorMsg(null);
-    setOrderResult(null);
-    setAsyncQueuedId(null);
-    setAsyncStatus(null);
+  const buildPayload = (): Record<string, unknown> => ({
+    customer_id: effectiveCustomerId,
+    items: lineItems.map((li) => ({ sku: li.sku.trim(), quantity: Number(li.quantity) })),
+    shipping_address: {
+      street: shippingStreet,
+      city: shippingCity,
+      state: shippingState,
+      postal_code: shippingZip,
+      country: "USA",
+    },
+    payment_information: {
+      payment_method: "CREDIT_CARD",
+      payment_status: "AUTHORIZED",
+      transaction_token: "tok_live_orderflow",
+      billing_address: billingMismatch
+        ? {
+            street: "PO Box 111",
+            city: "Anchorage",
+            state: "AK",
+            postal_code: "99501",
+            country: "USA",
+          }
+        : {
+            street: shippingStreet,
+            city: shippingCity,
+            state: shippingState,
+            postal_code: shippingZip,
+            country: "USA",
+          },
+    },
+    coupon_code: couponCode || undefined,
+    simulate_recent_failed_attempts: simulatedFailedAttempts,
+  });
 
-    const payload = {
-      customer_id: selectedCustomerId,
-      items: [{ sku: selectedSku, quantity: Number(quantity) }],
-      shipping_address: {
-        street: shippingStreet,
-        city: shippingCity,
-        state: shippingState,
-        postal_code: shippingZip,
-        country: "USA",
-      },
-      payment_information: {
-        payment_method: "CREDIT_CARD",
-        payment_status: "AUTHORIZED",
-        transaction_token: "tok_live_orderflow",
-        billing_address: billingMismatch
-          ? {
-              street: "PO Box 111",
-              city: "Anchorage",
-              state: "AK",
-              postal_code: "99501",
-              country: "USA",
-            }
-          : {
-              street: shippingStreet,
-              city: shippingCity,
-              state: shippingState,
-              postal_code: shippingZip,
-              country: "USA",
-            },
-      },
-      coupon_code: couponCode || undefined,
-      simulate_recent_failed_attempts: simulatedFailedAttempts,
-    };
-
-    try {
-      if (execMode === "sync") {
-        const res = await processOrder(payload);
-        setOrderResult(res);
-        pushToast("success", `Order ${res.order_id}`, `Outcome: ${res.dispatch_status}`);
-        if (onOrderCreated) onOrderCreated(res.order_id);
-      } else {
-        const accepted = await createAsyncOrder(payload);
-        setAsyncQueuedId(accepted.order_id);
-        setAsyncStatus(accepted.status);
-        pushToast("info", `Queued ${accepted.order_id}`, "202 Accepted — dispatched to background worker");
-        try {
-          const details = await fetchOrderDetails(accepted.order_id);
-          setAsyncStatus(details.status);
-        } catch {
-          // Worker may still be processing
-        }
-        if (onOrderCreated) onOrderCreated(accepted.order_id);
+  const submitMutation = useMutation({
+    mutationFn: async (opts: { key: string; mode: "sync" | "async"; payload: Record<string, unknown> }) => {
+      if (opts.mode === "sync") {
+        return { mode: "sync" as const, res: await processOrder(opts.payload, opts.key) };
       }
-    } catch (err: unknown) {
+      return { mode: "async" as const, res: await createAsyncOrder(opts.payload, opts.key) };
+    },
+    onSuccess: async (outcome) => {
+      await qc.invalidateQueries({ queryKey: ["orders"] });
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      await qc.invalidateQueries({ queryKey: queryKeys.notifications });
+      if (outcome.mode === "sync") {
+        setOrderResult(outcome.res);
+        setAsyncAccepted(null);
+        pushToast("success", `Order ${outcome.res.order_id}`, `Outcome: ${outcome.res.dispatch_status}`);
+        if (onOrderCreated) onOrderCreated(outcome.res.order_id);
+      } else {
+        setAsyncAccepted(outcome.res);
+        setOrderResult(null);
+        pushToast("info", `202 Accepted: ${outcome.res.order_id}`, "Queued in background worker. Tracking transitions...");
+        if (onOrderCreated) onOrderCreated(outcome.res.order_id);
+      }
+    },
+    onError: (err: unknown) => {
       const msg = err instanceof Error ? err.message : "Pipeline execution failed";
       setErrorMsg(msg);
       pushToast("error", "Order Submission Error", msg);
-    } finally {
-      setIsProcessing(false);
-    }
+    },
+  });
+
+  const handleRunPipeline = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    submitMutation.mutate({ key: idempotencyKey, mode: execMode, payload: buildPayload() });
   };
 
-  const selectedProduct = products.find((p) => p.sku === selectedSku);
-  const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
-  const skuInCatalog = products.some((p) => p.sku === selectedSku);
+  const selectedCustomer = customers.find((c) => c.id === effectiveCustomerId);
+  const catalogBySku = useMemo(
+    () => new Map(products.map((p) => [p.sku, p])),
+    [products],
+  );
+  const estimatedSubtotal = useMemo(() => {
+    return lineItems.reduce((acc, item) => {
+      const p = catalogBySku.get(item.sku);
+      return acc + (p ? Number(p.price) * item.quantity : 0);
+    }, 0);
+  }, [lineItems, catalogBySku]);
+
+  const addLineItem = () => {
+    const nextSku =
+      products.find((p) => !lineItems.some((l) => l.sku === p.sku) && p.stock_quantity > 0)?.sku ||
+      products[0]?.sku ||
+      "KB-MECH-RGB";
+    setLineItems((prev) => [
+      ...prev,
+      { id: `line-${Date.now()}`, sku: nextSku, quantity: 1 },
+    ]);
+    refreshIdempotency();
+  };
+
+  const updateLineItem = (id: string, patch: Partial<LineItemDraft>) => {
+    setLineItems((prev) => prev.map((li) => (li.id === id ? { ...li, ...patch } : li)));
+    refreshIdempotency();
+  };
+
+  const removeLineItem = (id: string) => {
+    setLineItems((prev) => (prev.length > 1 ? prev.filter((li) => li.id !== id) : prev));
+    refreshIdempotency();
+  };
+
+  const liveAsyncStatus = asyncDetails?.status || asyncAccepted?.status || null;
+  const isAsyncTerminal = liveAsyncStatus ? TERMINAL_OR_HOLD_STATES.has(liveAsyncStatus) : false;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Create Order"
-        description="Submit orders through Validation, Atomic Inventory Lock, Deterministic Fraud Screening, Pricing, and Dispatch."
+        title="Create Fulfillment Order"
+        description="Submit single or multi-item orders synchronously or via 202 Accepted asynchronous Celery workers with Idempotency-Key protection."
         actions={
           <div className="flex items-center gap-1.5 flex-wrap">
             <Button size="sm" variant="secondary" onClick={() => applyPreset("dispatch")}>
-              Preset: Clean Dispatch
+              Clean Dispatch
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => applyPreset("fraud_hold")}>
-              Preset: Fraud Hold
+            <Button size="sm" variant="secondary" onClick={() => applyPreset("multi_item")}>
+              Multi-Item Order
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => applyPreset("stock_shortage")}>
-              Preset: Stock Shortage
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => applyPreset("invalid_sku")}>
-              Preset: Unknown SKU
-            </Button>
+            {isStaff && (
+              <>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset("fraud_hold")}>
+                  Fraud Hold
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset("stock_shortage")}>
+                  Out of Stock
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => applyPreset("invalid_sku")}>
+                  Unknown SKU
+                </Button>
+              </>
+            )}
           </div>
         }
       />
 
+      {!userRole && (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 flex items-center justify-between gap-4">
+          <div className="text-[13px] text-[var(--text-secondary)]">
+            Authentication is required to submit orders. Sign in as a Customer or Administrator to run the pipeline.
+          </div>
+          {onRequireAuth && (
+            <Button size="sm" variant="primary" onClick={onRequireAuth}>
+              Sign In
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Order Payload Builder */}
+        {/* Left: Multi-Item Order Payload Builder */}
         <div className="lg:col-span-5 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-4">
           <SectionHeader
             title="Order Payload"
-            description="Configure customer, catalog line item, and dispatch parameters."
+            description="Configure customer, multi-item SKUs, and fulfillment execution mode."
           />
 
           <Tabs
@@ -238,23 +357,42 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
             onChange={(v) => setExecMode(v as "sync" | "async")}
             items={[
               { id: "sync", label: "Synchronous (/process)" },
-              { id: "async", label: "Async Queue (202 Accepted)" },
+              { id: "async", label: "Async Worker (202 Accepted)" },
             ]}
           />
 
-          <form onSubmit={handleRunPipeline} className="space-y-3.5">
-            <Select
-              label="Customer Account"
-              value={selectedCustomerId}
-              onChange={(e) => setSelectedCustomerId(e.target.value)}
-            >
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.id}) — {c.history_stats?.risk_tier || "LOW"}
-                </option>
-              ))}
-            </Select>
-            {selectedCustomer?.history_stats && (
+          <form onSubmit={handleRunPipeline} className="space-y-4">
+            {customers.length > 0 ? (
+              <Select
+                label="Customer Account"
+                value={effectiveCustomerId}
+                disabled={isCustomer}
+                onChange={(e) => {
+                  setSelectedCustomerId(e.target.value);
+                  refreshIdempotency();
+                }}
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.id})
+                    {c.history_stats ? ` — ${c.history_stats.risk_tier}` : ""}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                label="Customer ID"
+                value={effectiveCustomerId}
+                disabled={isCustomer}
+                onChange={(e) => {
+                  setSelectedCustomerId(e.target.value);
+                  refreshIdempotency();
+                }}
+                className="font-mono"
+              />
+            )}
+
+            {isStaff && selectedCustomer?.history_stats && (
               <div className="text-[11px] font-mono text-[var(--text-secondary)] bg-[var(--bg-hover)] border border-[var(--border-default)] rounded-[6px] px-2.5 py-1.5 flex justify-between">
                 <span>Prior Orders: {selectedCustomer.history_stats.total_orders}</span>
                 <span>Suspicious: {selectedCustomer.history_stats.suspicious_orders}</span>
@@ -262,61 +400,127 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                {skuInCatalog ? (
-                  <Select
-                    label="Product SKU"
-                    value={selectedSku}
-                    onChange={(e) => setSelectedSku(e.target.value)}
-                  >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.sku}>
-                        {p.sku} — {p.name} (${Number(p.price).toFixed(2)})
-                      </option>
-                    ))}
-                  </Select>
-                ) : (
-                  <Input
-                    label="Product SKU (Custom / Invalid Test)"
-                    value={selectedSku}
-                    onChange={(e) => setSelectedSku(e.target.value)}
-                    className="font-mono"
-                  />
-                )}
+            {/* Multi-Item Line Items Builder */}
+            <div className="space-y-2.5 pt-2 border-t border-[var(--border-default)]">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                  Line Items ({lineItems.length})
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={addLineItem}
+                >
+                  Add Item
+                </Button>
               </div>
-              <Input
-                label="Quantity"
-                type="number"
-                min={1}
-                value={quantity}
-                onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
-              />
-            </div>
 
-            {selectedProduct && (
-              <div className="text-[11px] font-mono text-[var(--text-secondary)] flex items-center justify-between">
-                <span>Available Stock: {selectedProduct.stock_quantity} units</span>
-                <span>Unit Price: ${Number(selectedProduct.price).toFixed(2)}</span>
+              <div className="space-y-2.5">
+                {lineItems.map((line) => {
+                  const catalogProd = catalogBySku.get(line.sku);
+                  const knownSku = Boolean(catalogProd);
+                  return (
+                    <div
+                      key={line.id}
+                      className="p-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-hover)] space-y-2"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-7">
+                          {knownSku ? (
+                            <Select
+                              label="Product SKU"
+                              value={line.sku}
+                              onChange={(e) => updateLineItem(line.id, { sku: e.target.value })}
+                            >
+                              {products.map((p) => (
+                                <option key={p.id} value={p.sku}>
+                                  {p.sku} — {p.name} (${Number(p.price).toFixed(2)})
+                                </option>
+                              ))}
+                            </Select>
+                          ) : (
+                            <Input
+                              label="Custom / Invalid SKU"
+                              value={line.sku}
+                              onChange={(e) => updateLineItem(line.id, { sku: e.target.value })}
+                              className="font-mono"
+                            />
+                          )}
+                        </div>
+                        <div className="sm:col-span-3">
+                          <Input
+                            label="Qty"
+                            type="number"
+                            min={1}
+                            value={line.quantity}
+                            onChange={(e) =>
+                              updateLineItem(line.id, {
+                                quantity: Math.max(1, Number(e.target.value) || 1),
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex justify-end">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={lineItems.length === 1}
+                            onClick={() => removeLineItem(line.id)}
+                            aria-label="Remove line item"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          </Button>
+                        </div>
+                      </div>
+                      {catalogProd && (
+                        <div className="text-[11px] font-mono text-[var(--text-secondary)] flex items-center justify-between">
+                          <span>
+                            Available: {catalogProd.stock_quantity} · Reserved:{" "}
+                            {catalogProd.reserved_quantity ?? 0}
+                          </span>
+                          <span>
+                            Line Est: ${(Number(catalogProd.price) * line.quantity).toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            )}
+
+              <div className="text-[12px] font-mono text-[var(--text-primary)] flex justify-between px-1">
+                <span>Estimated Catalog Subtotal</span>
+                <span className="font-semibold tabular-nums">${estimatedSubtotal.toFixed(2)}</span>
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <Input
                 label="Coupon Code"
                 value={couponCode}
-                onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  setCouponCode(e.target.value.toUpperCase());
+                  refreshIdempotency();
+                }}
                 placeholder="WELCOME10 / SAVE20"
                 className="font-mono"
               />
-              <Input
-                label="Simulated Failed Attempts"
-                type="number"
-                min={0}
-                max={10}
-                value={simulatedFailedAttempts}
-                onChange={(e) => setSimulatedFailedAttempts(Number(e.target.value) || 0)}
-              />
+              {isStaff && (
+                <Input
+                  label="Simulated Failed Attempts"
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={simulatedFailedAttempts}
+                  onChange={(e) => {
+                    setSimulatedFailedAttempts(Number(e.target.value) || 0);
+                    refreshIdempotency();
+                  }}
+                />
+              )}
             </div>
 
             <div className="space-y-2.5 pt-2 border-t border-[var(--border-default)]">
@@ -326,31 +530,71 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
               <Input
                 label="Street"
                 value={shippingStreet}
-                onChange={(e) => setShippingStreet(e.target.value)}
+                onChange={(e) => {
+                  setShippingStreet(e.target.value);
+                  refreshIdempotency();
+                }}
               />
               <div className="grid grid-cols-3 gap-2">
                 <Input
                   label="City"
                   value={shippingCity}
-                  onChange={(e) => setShippingCity(e.target.value)}
+                  onChange={(e) => {
+                    setShippingCity(e.target.value);
+                    refreshIdempotency();
+                  }}
                 />
                 <Input
                   label="State"
                   value={shippingState}
-                  onChange={(e) => setShippingState(e.target.value)}
+                  onChange={(e) => {
+                    setShippingState(e.target.value);
+                    refreshIdempotency();
+                  }}
                 />
                 <Input
                   label="Postal"
                   value={shippingZip}
-                  onChange={(e) => setShippingZip(e.target.value)}
+                  onChange={(e) => {
+                    setShippingZip(e.target.value);
+                    refreshIdempotency();
+                  }}
                 />
               </div>
-              <Checkbox
-                label="Simulate Billing / Shipping Mismatch"
-                description="Adds +15 fraud risk score during deterministic screening."
-                checked={billingMismatch}
-                onChange={(e) => setBillingMismatch(e.target.checked)}
-              />
+              {isStaff && (
+                <Checkbox
+                  label="Simulate Billing / Shipping Mismatch"
+                  description="Adds +15 fraud risk score during deterministic screening."
+                  checked={billingMismatch}
+                  onChange={(e) => {
+                    setBillingMismatch(e.target.checked);
+                    refreshIdempotency();
+                  }}
+                />
+              )}
+            </div>
+
+            {/* Idempotency Key Strip */}
+            <div className="p-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-hover)] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3 text-[var(--accent-primary)]" />
+                  Idempotency-Key (Replay Protected)
+                </div>
+                <div className="font-mono text-[11px] text-[var(--text-primary)] truncate">
+                  {idempotencyKey}
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                leftIcon={<RefreshCw className="w-3 h-3" />}
+                onClick={refreshIdempotency}
+                title="Generate fresh key for a distinct submission"
+              >
+                New Key
+              </Button>
             </div>
 
             {errorMsg && (
@@ -367,7 +611,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
             <Button
               type="submit"
               variant="primary"
-              loading={isProcessing}
+              loading={submitMutation.isPending}
               leftIcon={<Send className="w-4 h-4" />}
               className="w-full"
             >
@@ -378,37 +622,101 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
           </form>
         </div>
 
-        {/* Right: Execution Result, Ledger & Logs */}
+        {/* Right: Execution Result, Live 202 Tracking, Ledger & Logs */}
         <div className="lg:col-span-7 space-y-4">
-          {asyncQueuedId && (
-            <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 shadow-[var(--shadow-subtle)] flex items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-semibold text-sm text-[var(--text-primary)]">
-                    {asyncQueuedId}
-                  </span>
-                  <StatusBadge status={asyncStatus || "RECEIVED"} />
+          {asyncAccepted && (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-default)]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-[15px] text-[var(--text-primary)]">
+                      {asyncAccepted.order_id}
+                    </span>
+                    <StatusBadge status={liveAsyncStatus || "RECEIVED"} />
+                    {!isAsyncTerminal && (
+                      <Badge tone="info" mono>
+                        POLLING
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-[var(--text-secondary)] mt-1">
+                    {isAsyncTerminal
+                      ? `Background worker reached status ${liveAsyncStatus}.`
+                      : "HTTP 202 Accepted: queued cleanly for worker execution. Awaiting terminal fulfillment status..."}
+                  </p>
                 </div>
-                <p className="text-[12px] text-[var(--text-secondary)] mt-1">
-                  Accepted asynchronously via Redis/Celery queue. Click Deep Audit View to monitor transitions.
-                </p>
+
+                {onViewOrderDetails && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                    onClick={() => onViewOrderDetails(asyncAccepted.order_id)}
+                  >
+                    Deep Audit View
+                  </Button>
+                )}
               </div>
-              {onViewOrderDetails && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-                  onClick={() => onViewOrderDetails(asyncQueuedId)}
-                >
-                  Deep Audit View
-                </Button>
+
+              {asyncPollError && (
+                <div className="px-3 py-2 rounded-[6px] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[12px] text-[var(--status-warning)] flex items-center gap-2">
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Temporary polling interruption ({asyncPollErrObj instanceof Error ? asyncPollErrObj.message : "Retrying"}). Order remains queued safely.
+                  </span>
+                </div>
               )}
+
+              {asyncDetails?.tracking_id && (
+                <div className="p-3 rounded-[6px] border border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[12px] text-[var(--status-success)] font-mono flex items-center justify-between">
+                  <span>Dispatched · Tracking: {asyncDetails.tracking_id}</span>
+                  <span>Payable: ${Number(asyncDetails.total_amount || 0).toFixed(2)}</span>
+                </div>
+              )}
+
+              {asyncDetails?.hold_reason && (
+                <div className="p-3 rounded-[6px] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[12px] text-[var(--status-warning)]">
+                  {asyncDetails.hold_reason}
+                </div>
+              )}
+
+              {/* Live Activity Timeline from order_events */}
+              <div>
+                <div className="text-[12px] font-semibold text-[var(--text-primary)] mb-2 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  Live Lifecycle Timeline
+                </div>
+                {asyncDetails?.events && asyncDetails.events.length > 0 ? (
+                  <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+                    {asyncDetails.events.map((ev) => (
+                      <div key={ev.id} className="p-2.5 flex items-start justify-between gap-3 text-[12px]">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <StatusBadge status={ev.to_status} />
+                            <span className="font-medium text-[var(--text-primary)]">{ev.actor}</span>
+                          </div>
+                          {ev.reason && (
+                            <div className="text-[var(--text-secondary)] mt-0.5">{ev.reason}</div>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                          {new Date(ev.created_at).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 text-[12px] text-[var(--text-secondary)] border border-[var(--border-default)] rounded-[6px]">
+                    Initial acceptance logged (`RECEIVED`). Waiting for worker state transition...
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {orderResult ? (
             <>
-              <PipelineStepper orderState={orderResult} isProcessing={isProcessing} />
+              <PipelineStepper orderState={orderResult} isProcessing={submitMutation.isPending} />
 
               <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-default)]">
@@ -422,7 +730,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                     <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
                       {orderResult.tracking_id
                         ? `Carrier: ${orderResult.carrier} · Tracking: ${orderResult.tracking_id}`
-                        : `Validation: ${orderResult.validation_status} · Fraud Score: ${orderResult.fraud_score}/100`}
+                        : `Validation: ${orderResult.validation_status} · ${isStaff ? `Fraud Score: ${orderResult.fraud_score}/100` : orderResult.hold_reason || "Status recorded"}`}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -473,11 +781,11 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                   </div>
                 </div>
 
-                {orderResult.fraud_ai_reasoning && (
+                {isStaff && orderResult.fraud_ai_reasoning && (
                   <div className="border border-[var(--border-default)] rounded-[6px] p-3 bg-[var(--bg-hover)] text-[12px]">
                     <div className="flex items-center justify-between mb-1">
                       <span className="font-semibold text-[var(--text-primary)]">
-                        Risk Evaluation Summary
+                        AI Risk Advisory Summary (Non-Authoritative)
                       </span>
                       <Badge tone="neutral" mono>
                         Score {orderResult.fraud_score}/100
@@ -488,15 +796,15 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                 )}
               </div>
 
-              <AgentLogViewer logs={orderResult.agent_execution_logs} />
+              {isStaff && <AgentLogViewer logs={orderResult.agent_execution_logs} />}
             </>
           ) : (
-            !asyncQueuedId && (
+            !asyncAccepted && (
               <div className="space-y-4">
-                <PipelineStepper orderState={null} isProcessing={isProcessing} />
+                <PipelineStepper orderState={null} isProcessing={submitMutation.isPending} />
                 <EmptyState
                   title="Ready to orchestrate"
-                  description="Select a preset scenario or configure an order on the left, then execute the fulfillment pipeline."
+                  description="Configure one or more SKUs on the left and submit synchronously or via the 202 async worker queue."
                 />
               </div>
             )

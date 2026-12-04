@@ -1,157 +1,240 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
-import { fetchProducts } from "../api";
+import React, { useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, Boxes, PackagePlus, RefreshCw } from "lucide-react";
+import { fetchProductReservations, fetchProducts, restockProduct } from "../api";
+import { queryKeys } from "../api/queryClient";
 import type { Product } from "../types";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   DataTable,
+  Drawer,
+  EmptyState,
   ErrorState,
+  Input,
   MetricCard,
   PageHeader,
+  Pagination,
   SearchField,
+  SectionHeader,
+  Select,
+  Skeleton,
   StatusBadge,
+  useToast,
 } from "../components/ui";
 import type { ColumnDef } from "../components/ui/DataTable";
 
 interface InventoryPageProps {
   onCreateWithSku: (sku: string) => void;
+  onViewOrder?: (orderId: string) => void;
+  userRole?: string | null;
 }
 
-export const InventoryPage: React.FC<InventoryPageProps> = ({ onCreateWithSku }) => {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState<string>("");
+const PAGE_SIZE = 10;
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await fetchProducts();
-      setProducts(list);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load inventory catalog");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+export const InventoryPage: React.FC<InventoryPageProps> = ({
+  onCreateWithSku,
+  onViewOrder,
+  userRole,
+}) => {
+  const { pushToast } = useToast();
+  const qc = useQueryClient();
+  const isAdmin = userRole === "admin";
+  const canInspectReservations = userRole === "admin" || userRole === "fraud_auditor";
+  const canCreateOrder = userRole === "admin" || userRole === "customer";
+
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
+  const [stockFilter, setStockFilter] = useState("ALL");
+  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [page, setPage] = useState(0);
+
+  const [selectedSku, setSelectedSku] = useState<string | null>(null);
+  const [restockQty, setRestockQty] = useState<number>(10);
+  const [restockReason, setRestockReason] = useState<string>("");
+  const [confirmRestockOpen, setConfirmRestockOpen] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchProducts()
-      .then((list) => {
-        if (!cancelled) {
-          setProducts(list);
-          setError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load inventory catalog");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const t = window.setTimeout(() => {
+      setDebouncedQ(searchInput.trim());
+      setPage(0);
+    }, 200);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
-      (p) =>
-        p.sku.toLowerCase().includes(q) ||
-        p.name.toLowerCase().includes(q) ||
-        (p.category && p.category.toLowerCase().includes(q)),
-    );
-  }, [products, search]);
+  const {
+    data: products = [],
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.products({
+      q: debouncedQ || undefined,
+      stock_status: stockFilter !== "ALL" ? stockFilter : undefined,
+      category: categoryFilter !== "ALL" ? categoryFilter : undefined,
+    }),
+    queryFn: ({ signal }) =>
+      fetchProducts({
+        q: debouncedQ,
+        stock_status: stockFilter,
+        category: categoryFilter,
+        signal,
+      }),
+    placeholderData: keepPreviousData,
+  });
 
-  const totalUnits = products.reduce((acc, p) => acc + p.stock_quantity, 0);
-  const lowStockCount = products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= 5).length;
-  const outOfStockCount = products.filter((p) => p.stock_quantity === 0).length;
+  const { data: allCatalog = [] } = useQuery({
+    queryKey: queryKeys.products(),
+    queryFn: ({ signal }) => fetchProducts({ signal }),
+    staleTime: 60_000,
+  });
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of allCatalog) {
+      if (p.category) set.add(p.category);
+    }
+    return Array.from(set).sort();
+  }, [allCatalog]);
+
+  const selectedProduct = useMemo(
+    () =>
+      products.find((p) => p.sku === selectedSku) ||
+      allCatalog.find((p) => p.sku === selectedSku) ||
+      null,
+    [products, allCatalog, selectedSku],
+  );
+
+  const {
+    data: reservationsData,
+    isLoading: resvLoading,
+    error: resvError,
+  } = useQuery({
+    queryKey: queryKeys.productReservations(selectedSku || "__none__"),
+    queryFn: ({ signal }) => fetchProductReservations(selectedSku!, signal),
+    enabled: Boolean(selectedSku && canInspectReservations),
+  });
+
+  const restockMutation = useMutation({
+    mutationFn: () => restockProduct(selectedSku!, restockQty, restockReason.trim()),
+    onSuccess: async (updated) => {
+      setConfirmRestockOpen(false);
+      setRestockReason("");
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      pushToast(
+        "success",
+        `Replenished ${updated.sku}`,
+        `Available stock updated to ${updated.stock_quantity} units (${updated.reserved_quantity ?? 0} reserved).`,
+      );
+    },
+    onError: (err: unknown) => {
+      pushToast(
+        "error",
+        "Restock Failed",
+        err instanceof Error ? err.message : "Could not replenish stock",
+      );
+    },
+  });
+
+  const pagedProducts = useMemo(
+    () => products.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE),
+    [products, page],
+  );
+
+  const totalAvailable = allCatalog.reduce((acc, p) => acc + p.stock_quantity, 0);
+  const totalReserved = allCatalog.reduce((acc, p) => acc + (p.reserved_quantity ?? 0), 0);
+  const lowOrOutCount = allCatalog.filter(
+    (p) => (p.stock_status || (p.stock_quantity <= 10 ? "LOW_STOCK" : "IN_STOCK")) !== "IN_STOCK",
+  ).length;
 
   const columns: ColumnDef<Product>[] = [
     {
       key: "sku",
-      header: "SKU",
+      header: "SKU / Product",
       render: (p) => (
-        <span className="font-mono text-[12px] font-semibold text-[var(--accent-primary)]">
-          {p.sku}
-        </span>
+        <div>
+          <div className="font-mono text-[12px] font-semibold text-[var(--accent-primary)]">
+            {p.sku}
+          </div>
+          <div className="text-[13px] font-medium text-[var(--text-primary)]">{p.name}</div>
+        </div>
       ),
     },
     {
-      key: "name",
-      header: "Product",
-      render: (p) => (
-        <div>
-          <div className="font-medium text-[var(--text-primary)]">{p.name}</div>
-          {p.category && <div className="text-[11px] text-[var(--text-muted)]">{p.category}</div>}
-        </div>
-      ),
+      key: "category",
+      header: "Category",
+      render: (p) => <Badge tone="neutral">{p.category || "General"}</Badge>,
     },
     {
       key: "price",
       header: "Unit Price",
       align: "right",
       render: (p) => (
-        <span className="font-mono tabular-nums text-[var(--text-primary)]">
-          ${Number(p.price || 0).toFixed(2)}
-        </span>
+        <span className="font-mono tabular-nums font-medium">${Number(p.price).toFixed(2)}</span>
       ),
     },
     {
-      key: "stock",
+      key: "available",
       header: "Available",
       align: "right",
       render: (p) => (
-        <span className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+        <span className="font-mono tabular-nums font-semibold text-[var(--text-primary)]">
           {p.stock_quantity}
         </span>
       ),
     },
     {
-      key: "status",
-      header: "Stock Status",
-      render: (p) => {
-        const st =
-          p.stock_quantity === 0
-            ? "OUT_OF_STOCK"
-            : p.stock_quantity <= 5
-            ? "LOW_STOCK"
-            : "IN_STOCK";
-        return <StatusBadge status={st} />;
-      },
+      key: "reserved",
+      header: "Reserved",
+      align: "right",
+      render: (p) => (
+        <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+          {p.reserved_quantity ?? 0}
+        </span>
+      ),
     },
     {
-      key: "substitute",
-      header: "Substitute SKU",
-      render: (p) =>
-        p.substitute_sku ? (
-          <Badge tone="neutral" mono>
-            {p.substitute_sku}
-          </Badge>
-        ) : (
-          <span className="text-[var(--text-muted)] text-[12px]">—</span>
-        ),
+      key: "on_hand",
+      header: "On-Hand",
+      align: "right",
+      render: (p) => (
+        <span className="font-mono tabular-nums text-[var(--text-muted)]">
+          {p.on_hand_quantity ?? p.stock_quantity + (p.reserved_quantity ?? 0)}
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      header: "Availability",
+      render: (p) => {
+        const st =
+          p.stock_status ||
+          (p.stock_quantity === 0 ? "OUT_OF_STOCK" : p.stock_quantity <= 10 ? "LOW_STOCK" : "IN_STOCK");
+        return <StatusBadge status={st} />;
+      },
     },
     {
       key: "actions",
       header: "",
       align: "right",
       render: (p) => (
-        <Button
-          size="sm"
-          variant="secondary"
-          leftIcon={<Plus className="w-3.5 h-3.5" />}
-          onClick={() => onCreateWithSku(p.sku)}
-        >
-          Order SKU
-        </Button>
+        <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <Button size="sm" variant="ghost" onClick={() => setSelectedSku(p.sku)}>
+            Inspect
+          </Button>
+          {canCreateOrder && p.stock_quantity > 0 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+              onClick={() => onCreateWithSku(p.sku)}
+            >
+              Order
+            </Button>
+          )}
+        </div>
       ),
     },
   ];
@@ -159,55 +242,305 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onCreateWithSku })
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Inventory Catalog"
-        description="Authoritative SKU catalog protected by CHECK (stock_quantity >= 0) and canonical row locks."
+        title="Inventory Ledger"
+        description="Atomic SKU inventory tracking: Available Stock (immediately reservable), Reserved Stock (active holds), and On-Hand Total (Available + Reserved)."
         actions={
           <Button
             variant="secondary"
             size="sm"
-            loading={loading}
+            loading={isFetching}
             leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-            onClick={loadCatalog}
+            onClick={() => refetch()}
           >
             Refresh
           </Button>
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard label="Catalog SKUs" value={products.length} sublabel="Active product entries" />
-        <MetricCard label="Total Units" value={totalUnits} sublabel="Across all SKUs" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <MetricCard label="Catalog SKUs" value={allCatalog.length} sublabel="Active fulfillment items" />
         <MetricCard
-          label="Low Stock (≤ 5)"
-          value={lowStockCount}
-          tone={lowStockCount > 0 ? "warning" : "default"}
+          label="Available Units"
+          value={totalAvailable}
+          sublabel="Immediately reservable"
+          tone="success"
         />
         <MetricCard
-          label="Out of Stock"
-          value={outOfStockCount}
-          tone={outOfStockCount > 0 ? "error" : "default"}
+          label="Active Reserved"
+          value={totalReserved}
+          sublabel="Held in open reservations"
+          tone="info"
+        />
+        <MetricCard
+          label="Low / Out of Stock"
+          value={lowOrOutCount}
+          sublabel="Threshold <= 10 units"
+          tone={lowOrOutCount > 0 ? "warning" : "default"}
         />
       </div>
 
-      <SearchField
-        value={search}
-        onChange={setSearch}
-        placeholder="Filter catalog by SKU, product name, or category..."
-        className="w-full sm:w-80"
-      />
+      {/* Filters */}
+      <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 flex flex-wrap items-end gap-3 shadow-[var(--shadow-subtle)]">
+        <div className="w-full sm:w-64">
+          <SearchField
+            value={searchInput}
+            onChange={setSearchInput}
+            onSubmit={() => {}}
+            placeholder="Search SKU or product name..."
+          />
+        </div>
+        <div className="w-44">
+          <Select
+            label="Availability"
+            value={stockFilter}
+            onChange={(e) => {
+              setStockFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="ALL">All Availability</option>
+            <option value="IN_STOCK">In Stock</option>
+            <option value="LOW_STOCK">Low Stock (&le; 10)</option>
+            <option value="OUT_OF_STOCK">Out of Stock</option>
+          </Select>
+        </div>
+        <div className="w-44">
+          <Select
+            label="Category"
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="ALL">All Categories</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
 
       {error ? (
-        <ErrorState message={error} onRetry={loadCatalog} />
-      ) : (
-        <DataTable
-          columns={columns}
-          rows={filtered}
-          rowKey={(p) => p.id}
-          loading={loading}
-          emptyTitle="No matching SKUs"
-          emptyDescription="No catalog entries match your search filter."
+        <ErrorState
+          message={error instanceof Error ? error.message : "Failed to load inventory"}
+          onRetry={() => refetch()}
         />
+      ) : isLoading ? (
+        <Skeleton className="h-64 w-full" />
+      ) : products.length === 0 ? (
+        <EmptyState
+          title="No matching catalog items"
+          description="Try clearing your search query or availability filter."
+          icon={<Boxes className="w-6 h-6" />}
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setSearchInput("");
+                setStockFilter("ALL");
+                setCategoryFilter("ALL");
+              }}
+            >
+              Reset Filters
+            </Button>
+          }
+        />
+      ) : (
+        <div className="space-y-3">
+          <DataTable
+            columns={columns}
+            rows={pagedProducts}
+            rowKey={(p) => p.sku}
+            onRowClick={(p) => setSelectedSku(p.sku)}
+          />
+          <Pagination
+            total={products.length}
+            limit={PAGE_SIZE}
+            offset={page * PAGE_SIZE}
+            onPageChange={(nextOffset) => setPage(Math.floor(nextOffset / PAGE_SIZE))}
+          />
+        </div>
       )}
+
+      {/* Inventory Detail Drawer */}
+      <Drawer
+        open={Boolean(selectedSku)}
+        onClose={() => setSelectedSku(null)}
+        title={selectedProduct ? `${selectedProduct.sku} · ${selectedProduct.name}` : selectedSku || "SKU Details"}
+      >
+        {selectedProduct && (
+          <div className="space-y-5">
+            <div>
+              <div className="flex items-center gap-2 mb-2">
+                <StatusBadge
+                  status={
+                    selectedProduct.stock_status ||
+                    (selectedProduct.stock_quantity === 0
+                      ? "OUT_OF_STOCK"
+                      : selectedProduct.stock_quantity <= 10
+                        ? "LOW_STOCK"
+                        : "IN_STOCK")
+                  }
+                />
+                {selectedProduct.category && (
+                  <Badge tone="neutral">{selectedProduct.category}</Badge>
+                )}
+                {selectedProduct.substitute_sku && (
+                  <Badge tone="info" mono>
+                    Sub: {selectedProduct.substitute_sku}
+                  </Badge>
+                )}
+              </div>
+              {selectedProduct.description && (
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  {selectedProduct.description}
+                </p>
+              )}
+            </div>
+
+            {/* True Stock Breakdown */}
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                  Available
+                </div>
+                <div className="text-[18px] font-mono font-semibold tabular-nums text-[var(--status-success)] mt-0.5">
+                  {selectedProduct.stock_quantity}
+                </div>
+              </div>
+              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                  Reserved
+                </div>
+                <div className="text-[18px] font-mono font-semibold tabular-nums text-[var(--accent-primary)] mt-0.5">
+                  {selectedProduct.reserved_quantity ?? 0}
+                </div>
+              </div>
+              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                  On-Hand
+                </div>
+                <div className="text-[18px] font-mono font-semibold tabular-nums text-[var(--text-primary)] mt-0.5">
+                  {selectedProduct.on_hand_quantity ??
+                    selectedProduct.stock_quantity + (selectedProduct.reserved_quantity ?? 0)}
+                </div>
+              </div>
+            </div>
+
+            {/* Admin-Only Bounded Replenishment */}
+            {isAdmin && (
+              <div className="border border-[var(--border-default)] rounded-[6px] p-3.5 bg-[var(--bg-hover)] space-y-3">
+                <SectionHeader
+                  title="Authorized Replenishment"
+                  description="Atomically add stock with a mandatory audit rationale (1–10,000 units)."
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    label="Add Qty"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={restockQty}
+                    onChange={(e) => setRestockQty(Math.max(1, Number(e.target.value) || 1))}
+                  />
+                  <div className="col-span-2">
+                    <Input
+                      label="Audit Reason"
+                      value={restockReason}
+                      onChange={(e) => setRestockReason(e.target.value)}
+                      placeholder="PO-9841 warehouse receiving"
+                    />
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<PackagePlus className="w-3.5 h-3.5" />}
+                  disabled={restockReason.trim().length < 5 || restockQty < 1}
+                  onClick={() => setConfirmRestockOpen(true)}
+                  className="w-full"
+                >
+                  Replenish +{restockQty} Units
+                </Button>
+              </div>
+            )}
+
+            {/* Reservation History (Staff Only) */}
+            {canInspectReservations && (
+              <div className="space-y-2.5">
+                <SectionHeader
+                  title="Reservation Ledger"
+                  description="Active holds, committed shipments, and released reservations for this SKU."
+                />
+                {resvLoading ? (
+                  <Skeleton className="h-32 w-full" />
+                ) : resvError ? (
+                  <ErrorState
+                    message={resvError instanceof Error ? resvError.message : "Failed to load reservations"}
+                  />
+                ) : !reservationsData || reservationsData.reservations.length === 0 ? (
+                  <EmptyState
+                    title="No reservations recorded"
+                    description="No inventory holds have been created for this SKU yet."
+                  />
+                ) : (
+                  <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+                    {reservationsData.reservations.map((r) => (
+                      <div key={r.id} className="p-3 text-[12px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onViewOrder) {
+                                setSelectedSku(null);
+                                onViewOrder(r.order_id);
+                              }
+                            }}
+                            className="font-mono font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                          >
+                            {r.order_id}
+                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold tabular-nums">
+                              {r.quantity_reserved}x
+                            </span>
+                            <StatusBadge status={r.status} />
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] flex items-center justify-between">
+                          <span>Order: {r.order_status || "UNKNOWN"}</span>
+                          <span className="font-mono">
+                            {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
+                          </span>
+                        </div>
+                        {r.expires_at && r.status === "RESERVED" && (
+                          <div className="text-[11px] font-mono text-[var(--status-warning)]">
+                            Expires: {new Date(r.expires_at).toLocaleString()}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        open={confirmRestockOpen}
+        onClose={() => setConfirmRestockOpen(false)}
+        onConfirm={() => restockMutation.mutate()}
+        title={`Confirm Stock Replenishment (${selectedSku})`}
+        message={`Atomically increment ${selectedSku} available inventory by +${restockQty} units. Reason: "${restockReason}".`}
+        confirmLabel="Confirm Replenishment"
+        loading={restockMutation.isPending}
+      />
     </div>
   );
 };

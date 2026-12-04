@@ -1,243 +1,258 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ExternalLink, RefreshCw, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, ExternalLink, RefreshCw, Trash2 } from "lucide-react";
 import {
+  ApiError,
   ROOT_BASE,
   cleanupExpiredReservations,
   fetchExecutionRunLogs,
-  fetchHealthStatus,
-  fetchReadyStatus,
+  fetchOperationsHealthSummary,
 } from "../api";
-import type { RunLogSummary, SystemHealthResponse, SystemReadyResponse } from "../types";
+import { queryKeys } from "../api/queryClient";
 import {
+  Badge,
   Button,
   ConfirmDialog,
-  DataTable,
+  EmptyState,
   ErrorState,
   MetricCard,
   PageHeader,
   SectionHeader,
+  Skeleton,
   StatusBadge,
   useToast,
 } from "../components/ui";
-import type { ColumnDef } from "../components/ui/DataTable";
 
 interface SystemHealthPageProps {
   onViewOrder: (orderId: string) => void;
+  onRequireAuth?: () => void;
   userRole?: string | null;
 }
 
 export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
   onViewOrder,
+  onRequireAuth,
   userRole,
 }) => {
   const { pushToast } = useToast();
-  const [health, setHealth] = useState<SystemHealthResponse | null>(null);
-  const [ready, setReady] = useState<SystemReadyResponse | null>(null);
-  const [runs, setRuns] = useState<RunLogSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-  const [cleanupOpen, setCleanupOpen] = useState<boolean>(false);
-  const [cleaning, setCleaning] = useState<boolean>(false);
+  const qc = useQueryClient();
+  const isAdmin = userRole === "admin";
+  const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
 
-  const loadDiagnostics = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [h, r] = await Promise.all([fetchHealthStatus(), fetchReadyStatus()]);
-      setHealth(h);
-      setReady(r);
-      try {
-        const logRows = await fetchExecutionRunLogs(15);
-        setRuns(logRows);
-      } catch {
-        setRuns([]);
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to query health probes");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const {
+    data: healthSummary,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.operationsHealth,
+    queryFn: ({ signal }) => fetchOperationsHealthSummary(signal),
+    refetchInterval: 15_000,
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([fetchHealthStatus(), fetchReadyStatus()])
-      .then(async ([h, r]) => {
-        if (cancelled) return;
-        setHealth(h);
-        setReady(r);
-        try {
-          const logRows = await fetchExecutionRunLogs(15);
-          if (!cancelled) setRuns(logRows);
-        } catch {
-          if (!cancelled) setRuns([]);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to query health probes");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { data: runLogs = [] } = useQuery({
+    queryKey: queryKeys.runLogs(20),
+    queryFn: ({ signal }) => fetchExecutionRunLogs(20, signal),
+    enabled: Boolean(healthSummary),
+  });
 
-  const handleCleanupExpired = async () => {
-    setCleaning(true);
-    try {
-      const res = await cleanupExpiredReservations();
+  const cleanupMutation = useMutation({
+    mutationFn: () => cleanupExpiredReservations(),
+    onSuccess: async (res) => {
+      setConfirmCleanupOpen(false);
+      await qc.invalidateQueries({ queryKey: ["products"] });
+      await qc.invalidateQueries({ queryKey: queryKeys.operationsHealth });
       pushToast(
         "success",
-        "Reservation Reaper Executed",
-        `Released ${res.released_reservations} expired hold(s).`,
+        "TTL Reaper Complete",
+        `Released ${res.released_reservations} expired inventory reservation(s).`,
       );
-      setCleanupOpen(false);
-      await loadDiagnostics();
-    } catch (err: unknown) {
-      pushToast("error", "Reaper Failed", err instanceof Error ? err.message : "Admin role required");
-    } finally {
-      setCleaning(false);
-    }
-  };
+    },
+    onError: (err: unknown) => {
+      setConfirmCleanupOpen(false);
+      pushToast(
+        "error",
+        "Cleanup Failed",
+        err instanceof Error ? err.message : "Failed to run TTL reaper",
+      );
+    },
+  });
 
-  const runColumns: ColumnDef<RunLogSummary>[] = [
-    {
-      key: "order_id",
-      header: "Order ID",
-      render: (r) => (
-        <span className="font-mono text-[12px] font-semibold text-[var(--accent-primary)]">
-          {r.order_id}
-        </span>
-      ),
-    },
-    {
-      key: "customer_id",
-      header: "Customer",
-      render: (r) => <span className="font-mono text-[12px]">{r.customer_id}</span>,
-    },
-    {
-      key: "status",
-      header: "Status",
-      render: (r) => <StatusBadge status={r.status} />,
-    },
-    {
-      key: "total_amount",
-      header: "Total",
-      align: "right",
-      render: (r) => (
-        <span className="font-mono tabular-nums">${Number(r.total_amount || 0).toFixed(2)}</span>
-      ),
-    },
-    {
-      key: "created_at",
-      header: "Timestamp",
-      align: "right",
-      render: (r) => (
-        <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-          {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
-        </span>
-      ),
-    },
-  ];
+  const isAuthError =
+    error instanceof ApiError && (error.status === 401 || error.status === 403);
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="System Health & Diagnostics"
-        description="Live readiness probes, infrastructure dependencies, Prometheus endpoint, and admin maintenance."
+        title="System Health & Observability"
+        description="Live backend dependency probes (PostgreSQL, Redis, Celery Workers, Outbox Relay) with automatic unmount cleanup."
+        meta={
+          healthSummary && (
+            <Badge tone="neutral" mono>
+              Checked {new Date(healthSummary.checked_at).toLocaleTimeString()}
+            </Badge>
+          )
+        }
         actions={
-          <>
+          <div className="flex items-center gap-2 flex-wrap">
             <a
               href={`${ROOT_BASE}/metrics`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
             >
               <span>Prometheus /metrics</span>
-              <ExternalLink className="w-3.5 h-3.5" />
+              <ExternalLink className="w-3 h-3" />
             </a>
-            {userRole === "admin" && (
+            {healthSummary?.grafana_url && (
+              <a
+                href={healthSummary.grafana_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                <span>Grafana</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {isAdmin && (
               <Button
                 variant="secondary"
                 size="sm"
                 leftIcon={<Trash2 className="w-3.5 h-3.5" />}
-                onClick={() => setCleanupOpen(true)}
+                onClick={() => setConfirmCleanupOpen(true)}
               >
-                Reap Expired Locks
+                Run Reservation Reaper
               </Button>
             )}
             <Button
               variant="secondary"
               size="sm"
-              loading={loading}
+              loading={isFetching}
               leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
-              onClick={loadDiagnostics}
+              onClick={() => refetch()}
             >
-              Refresh
+              Check Now
             </Button>
-          </>
+          </div>
         }
       />
 
-      {error ? (
-        <ErrorState message={error} onRetry={loadDiagnostics} />
-      ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <MetricCard
-            label="API Liveness (/health)"
-            value={health?.status || "CHECKING"}
-            tone={health?.status === "HEALTHY" ? "success" : "warning"}
-            sublabel={health?.build_version}
-          />
-          <MetricCard
-            label="Readiness (/ready)"
-            value={ready?.status || "CHECKING"}
-            tone={ready?.status === "READY" ? "success" : "warning"}
-            sublabel={`Environment: ${health?.environment || "—"}`}
-          />
-          <MetricCard
-            label="Database Check"
-            value={ready?.checks.database || "UNKNOWN"}
-            tone={ready?.checks.database === "UP" ? "success" : "error"}
-            sublabel="SELECT 1 verification"
-          />
-          <MetricCard
-            label="Redis Broker Check"
-            value={ready?.checks.redis || "UNKNOWN"}
-            tone={ready?.checks.redis === "UP" ? "success" : "warning"}
-            sublabel="Celery & rate-limit store"
-          />
+      {isAuthError ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-6 flex items-center justify-between gap-4">
+          <div className="text-[13px] text-[var(--text-secondary)]">
+            {error instanceof Error ? error.message : "Administrator role required to inspect infrastructure probes."}
+          </div>
+          {onRequireAuth && (
+            <Button size="sm" variant="primary" onClick={onRequireAuth}>
+              Sign In
+            </Button>
+          )}
         </div>
+      ) : error ? (
+        <ErrorState
+          message={error instanceof Error ? error.message : "Health probe failed"}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading || !healthSummary ? (
+        <Skeleton className="h-72 w-full" />
+      ) : (
+        <>
+          {/* Live Service Probes */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            {healthSummary.services.map((svc) => (
+              <div
+                key={svc.name}
+                className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 shadow-[var(--shadow-subtle)] space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                    {svc.name}
+                  </span>
+                  <StatusBadge status={svc.status} />
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">{svc.detail}</div>
+                <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                  {svc.latency_ms !== null ? `Probe latency: ${svc.latency_ms} ms` : svc.status}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Operational Metrics */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <MetricCard label="Total Orders" value={healthSummary.metrics.total_orders} />
+            <MetricCard
+              label="Dispatched"
+              value={healthSummary.metrics.dispatched_orders}
+              tone="success"
+            />
+            <MetricCard
+              label="Error / Failure Rate"
+              value={`${healthSummary.metrics.error_rate_pct}%`}
+              sublabel={`${healthSummary.metrics.error_orders} failed orders`}
+              tone={healthSummary.metrics.error_rate_pct > 15 ? "error" : "default"}
+            />
+            <MetricCard label="Retried Orders" value={healthSummary.metrics.retried_orders} />
+            <MetricCard
+              label="Outbox Pending"
+              value={healthSummary.metrics.pending_outbox}
+              tone={healthSummary.metrics.pending_outbox > 0 ? "warning" : "default"}
+            />
+          </div>
+
+          {/* Persisted Execution Run Summaries */}
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-3">
+            <SectionHeader
+              title="Recent Database Order Runs"
+              description="Latest persisted fulfillment runs verified in the primary database."
+            />
+            {runLogs.length === 0 ? (
+              <EmptyState title="No runs recorded yet" icon={<Activity className="w-6 h-6" />} />
+            ) : (
+              <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+                {runLogs.map((r) => (
+                  <div
+                    key={r.order_id}
+                    className="p-3 flex flex-wrap items-center justify-between gap-3 text-[12px]"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onViewOrder(r.order_id)}
+                        className="font-mono font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {r.order_id}
+                      </button>
+                      <StatusBadge status={r.status} />
+                      <span className="font-mono text-[var(--text-secondary)]">
+                        {r.customer_id}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-4 font-mono tabular-nums text-[var(--text-secondary)]">
+                      <span>${Number(r.total_amount || 0).toFixed(2)}</span>
+                      <span>Risk {r.fraud_score}/100</span>
+                      <span className="text-[var(--text-muted)]">
+                        {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
-      <div className="space-y-3">
-        <SectionHeader
-          title="Recent Order Audit Runs"
-          description="Available when signed in as Fraud Auditor or Admin (/api/orders/runs/logs)."
-        />
-        <DataTable
-          columns={runColumns}
-          rows={runs}
-          rowKey={(r) => r.order_id}
-          loading={loading}
-          onRowClick={(r) => onViewOrder(r.order_id)}
-          emptyTitle="No run summaries visible"
-          emptyDescription="Sign in as Fraud Auditor or Admin to inspect historical database run records."
-        />
-      </div>
-
       <ConfirmDialog
-        open={cleanupOpen}
-        onClose={() => setCleanupOpen(false)}
-        onConfirm={handleCleanupExpired}
-        title="Release Expired Inventory Reservations"
-        message="Reclaims any RESERVED locks older than RESERVATION_TTL_MINUTES back into catalog stock."
-        confirmLabel="Run Reaper"
-        loading={cleaning}
+        open={confirmCleanupOpen}
+        onClose={() => setConfirmCleanupOpen(false)}
+        onConfirm={() => cleanupMutation.mutate()}
+        title="Release Expired Reservations"
+        message="Scans inventory_reservations for expired RESERVED holds, atomically restores available stock, and transitions abandoned orders to FAILED."
+        confirmLabel="Execute Reaper Pass"
+        loading={cleanupMutation.isPending}
       />
     </div>
   );

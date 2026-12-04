@@ -8,7 +8,8 @@ from decimal import Decimal
 from typing import Any, List, Literal, Optional, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
-from sqlalchemy import func
+from pydantic import BaseModel
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from backend.app.api.websocket import ws_manager
@@ -34,6 +35,7 @@ from backend.app.services.order_state_machine import (
     record_initial_order_event,
     transition_order_status,
 )
+from backend.app.services.outbox_service import OutboxService
 from backend.app.worker.tasks import process_order_async_task
 
 router = APIRouter(prefix="/api/orders", tags=["Orders"])
@@ -259,16 +261,18 @@ def get_orders(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    q: Optional[str] = Query(default=None),
     sort_by: Literal["created_at", "total_amount", "status", "fraud_score"] = Query(default="created_at"),
     sort_order: Literal["asc", "desc"] = Query(default="desc"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List orders with pagination, status filtering, sorting, and customer-level RBAC."""
+    """List orders with pagination, status filtering, search, sorting, and customer-level RBAC."""
     # Support direct Python invocation in unit tests where Query defaults become Query objects
     limit_val = limit if isinstance(limit, int) else 50
     offset_val = offset if isinstance(offset, int) else 0
     status_val = status_filter if isinstance(status_filter, str) and status_filter.strip() else None
+    search_val = q.strip() if isinstance(q, str) and q.strip() else None
     sort_by_val = sort_by if isinstance(sort_by, str) else "created_at"
     sort_order_val = sort_order if isinstance(sort_order, str) else "desc"
 
@@ -276,7 +280,17 @@ def get_orders(
     if isinstance(current_user, User) and current_user.role == "customer":
         query = query.filter(Order.customer_id == current_user.customer_id)
     if status_val:
-        query = query.filter(Order.status == status_val.strip().upper())
+        statuses = [s.strip().upper() for s in status_val.split(",") if s.strip()]
+        if len(statuses) == 1:
+            query = query.filter(Order.status == statuses[0])
+        elif statuses:
+            query = query.filter(Order.status.in_(statuses))
+    if search_val:
+        like_term = f"%{search_val}%"
+        if isinstance(current_user, User) and current_user.role == "customer":
+            query = query.filter(Order.id.ilike(like_term))
+        else:
+            query = query.filter(or_(Order.id.ilike(like_term), Order.customer_id.ilike(like_term)))
 
     total_count = query.with_entities(func.count(Order.id)).scalar() or 0
     sort_column_map = {
@@ -381,12 +395,30 @@ def get_order_details(
         raise HTTPException(status_code=404, detail="Order not found")
 
     _enforce_customer_order_ownership(current_user, order.customer_id)
+    is_customer_caller = isinstance(current_user, User) and current_user.role == "customer"
 
     items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
-    logs = db.query(AgentLog).filter(AgentLog.order_id == order_id).order_by(AgentLog.created_at.asc()).all()
+    logs = (
+        []
+        if is_customer_caller
+        else db.query(AgentLog).filter(AgentLog.order_id == order_id).order_by(AgentLog.created_at.asc()).all()
+    )
     shipment = db.query(Shipment).filter(Shipment.order_id == order_id).first()
-    reviews = db.query(FraudReview).filter(FraudReview.order_id == order_id).all()
+    reviews = [] if is_customer_caller else db.query(FraudReview).filter(FraudReview.order_id == order_id).all()
     events = db.query(OrderEvent).filter(OrderEvent.order_id == order_id).order_by(OrderEvent.created_at.asc()).all()
+
+    def _sanitize_event_reason(ev: OrderEvent) -> Optional[str]:
+        if not is_customer_caller:
+            return ev.reason
+        if ev.to_status in {"HELD", "HELD_FOR_REVIEW", "REJECTED_FRAUD"}:
+            return "Order verification review update."
+        return ev.reason
+
+    safe_hold_reason = (
+        "Order requires additional verification before fulfillment."
+        if (is_customer_caller and order.status in {"HELD", "HELD_FOR_REVIEW", "REJECTED_FRAUD"})
+        else order.hold_reason
+    )
 
     return {
         "order_id": order.id,
@@ -401,8 +433,8 @@ def get_order_details(
         "tax_amount": float(order.tax_amount or 0.0),
         "shipping_cost": float(order.shipping_cost or 0.0),
         "total_amount": float(order.total_amount or 0.0),
-        "fraud_score": float(order.fraud_score or 0.0),
-        "hold_reason": order.hold_reason,
+        "fraud_score": 0.0 if is_customer_caller else float(order.fraud_score or 0.0),
+        "hold_reason": safe_hold_reason,
         "tracking_id": order.tracking_id,
         "created_at": order.created_at,
         "items": [
@@ -454,8 +486,8 @@ def get_order_details(
                 "id": e.id,
                 "from_status": e.from_status,
                 "to_status": e.to_status,
-                "actor": e.actor,
-                "reason": e.reason,
+                "actor": "OrderFlow" if is_customer_caller else e.actor,
+                "reason": _sanitize_event_reason(e),
                 "created_at": e.created_at,
             }
             for e in events
@@ -589,3 +621,93 @@ def reject_held_order(
         {"order_id": order.id, "status": "REJECTED_FRAUD", "reason": rejection_reason},
     )
     return {"message": f"Order {order_id} rejected and cancelled.", "status": "REJECTED_FRAUD"}
+
+
+class OrderCancelRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.post("/{order_id}/retry")
+def retry_retrying_order(
+    order_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+) -> dict[str, Any]:
+    """Re-dispatch a background retry ONLY for orders legally in RETRYING state."""
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != OrderStatus.RETRYING.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Safe retry requires RETRYING state; current state '{order.status}' cannot bypass state machine.",
+        )
+
+    actor = current_user.email if isinstance(current_user, User) else "admin"
+    transition_order_status(
+        db,
+        order,
+        OrderStatus.RETRYING,
+        actor=actor,
+        reason="Administrator manually triggered scheduled retry dispatch.",
+    )
+    db.commit()
+
+    correlation_id = get_correlation_id() or f"CORR-{order.id}"
+    process_order_async_task.delay(order_id=order.id, simulated_failed_attempts=0, correlation_id=correlation_id)
+    return {
+        "order_id": order.id,
+        "status": order.status,
+        "message": f"Retry task queued for order {order.id}.",
+    }
+
+
+@router.post("/{order_id}/cancel")
+def cancel_order(
+    order_id: str,
+    payload: Optional[OrderCancelRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Cancel an order via legal state-machine transition and release reservations idempotently."""
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    _enforce_customer_order_ownership(current_user, order.customer_id)
+    if isinstance(current_user, User) and current_user.role == "fraud_auditor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Fraud auditors must use the fraud review reject endpoint for held orders.",
+        )
+
+    actor = current_user.email if isinstance(current_user, User) else "API"
+    reason = (payload.reason if payload and payload.reason else None) or "Order cancelled via operations console."
+    try:
+        transition_order_status(
+            db,
+            order,
+            OrderStatus.CANCELLED,
+            actor=actor,
+            reason=reason,
+        )
+    except InvalidOrderTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    InventoryService.release_reservations(db, order_id)
+    OutboxService.enqueue_event(
+        db=db,
+        event_type="notification.cancelled",
+        aggregate_id=order.id,
+        idempotency_key=f"notif:{order.id}:CANCELLED",
+        payload={
+            "order_id": order.id,
+            "channel": "EMAIL",
+            "recipient": order.customer.email if order.customer else "customer@example.com",
+            "subject": f"Order {order.id} Cancelled",
+            "body": f"Order {order.id} has been cancelled ({reason}). Any held inventory has been released.",
+        },
+    )
+    db.commit()
+    refresh_database_gauges(db)
+    return {"order_id": order.id, "status": order.status, "message": f"Order {order.id} cancelled cleanly."}

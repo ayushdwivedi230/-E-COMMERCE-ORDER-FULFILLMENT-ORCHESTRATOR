@@ -1,6 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Bell,
   ChevronDown,
+  Command,
+  DatabaseZap,
   ExternalLink,
   LogIn,
   LogOut,
@@ -11,9 +15,17 @@ import {
   Sun,
   UserCheck,
 } from "lucide-react";
-import { useTheme } from "../../context/ThemeContext";
-import { ROOT_BASE, loginAccount, reseedDatabase, setAuthToken } from "../../api";
-import type { NavPage } from "./Sidebar";
+import {
+  ROOT_BASE,
+  fetchAuthCapabilities,
+  fetchNotifications,
+  loadDemoFixtures,
+  reseedDatabase,
+  setAuthToken,
+} from "../../api";
+import { queryKeys } from "../../api/queryClient";
+import { useTheme } from "../../context/themeStore";
+import { PAGE_META, canAccessPage, type NavPage } from "../../utils/rbac";
 import {
   Badge,
   Button,
@@ -21,6 +33,7 @@ import {
   DropdownMenu,
   IconButton,
   SearchField,
+  StatusBadge,
   useToast,
 } from "../ui";
 
@@ -30,21 +43,11 @@ interface HeaderProps {
   onOpenOrder: (orderId: string) => void;
   onOpenMobileMenu: () => void;
   onOpenAuthModal: () => void;
+  onOpenCommandPalette: () => void;
   session: { role: string; email: string; customer_id?: string | null } | null;
   onSessionChange: () => void;
   onDataRefresh?: () => void;
 }
-
-const PAGE_TITLES: Record<NavPage, string> = {
-  dashboard: "Overview",
-  orders: "Orders",
-  "create-order": "Create Order",
-  inventory: "Inventory",
-  "fraud-review": "Fraud Review",
-  "order-details": "Order Details",
-  agents: "Agent Telemetry",
-  "system-health": "System Health",
-};
 
 export const Header: React.FC<HeaderProps> = ({
   currentPage,
@@ -52,15 +55,46 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenOrder,
   onOpenMobileMenu,
   onOpenAuthModal,
+  onOpenCommandPalette,
   session,
   onSessionChange,
   onDataRefresh,
 }) => {
   const { theme, toggleTheme } = useTheme();
   const { pushToast } = useToast();
+  const qc = useQueryClient();
   const [quickOrderQuery, setQuickOrderQuery] = useState("");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [loadingFixtures, setLoadingFixtures] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const isAdmin = session?.role === "admin";
+  const isStaff = session?.role === "admin" || session?.role === "fraud_auditor";
+
+  const { data: capabilities } = useQuery({
+    queryKey: queryKeys.capabilities,
+    queryFn: fetchAuthCapabilities,
+    staleTime: 60_000,
+  });
+
+  const { data: notifications = [] } = useQuery({
+    queryKey: queryKeys.notifications,
+    queryFn: ({ signal }) => fetchNotifications(20, signal),
+    enabled: Boolean(session),
+    refetchInterval: session ? 30_000 : false,
+  });
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
 
   const handleQuickLookup = () => {
     const trimmed = quickOrderQuery.trim().toUpperCase();
@@ -73,7 +107,8 @@ export const Header: React.FC<HeaderProps> = ({
     setResetting(true);
     try {
       await reseedDatabase();
-      pushToast("success", "Baseline Data Restored", "Catalog SKUs, customers, and sample history re-seeded.");
+      await qc.invalidateQueries();
+      pushToast("success", "Baseline Data Restored", "Catalog SKUs, customers, and accounts verified.");
       if (onDataRefresh) onDataRefresh();
       setConfirmResetOpen(false);
     } catch (err: unknown) {
@@ -87,85 +122,208 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleQuickRoleSwitch = async (email: string, password: string, label: string) => {
+  const handleLoadFixtures = async () => {
+    setLoadingFixtures(true);
     try {
-      const res = await loginAccount(email, password);
-      window.localStorage.setItem("orderflow_active_role", `${label} (${res.role})`);
-      onSessionChange();
-      pushToast("success", "Signed In", `${res.email} (${res.role})`);
+      const res = await loadDemoFixtures();
+      await qc.invalidateQueries();
+      pushToast(
+        "success",
+        "Demo Scenarios Loaded",
+        res.count > 0
+          ? `Added ${res.count} synthetic lifecycle records (dispatched, held, OOS, retrying, failed).`
+          : "All deterministic demo fixtures are already loaded.",
+      );
       if (onDataRefresh) onDataRefresh();
     } catch (err: unknown) {
-      pushToast("error", "Sign-In Failed", err instanceof Error ? err.message : "Invalid credentials");
+      pushToast(
+        "error",
+        "Demo Fixture Load Failed",
+        err instanceof Error ? err.message : "Failed to load demo fixtures",
+      );
+    } finally {
+      setLoadingFixtures(false);
     }
   };
 
   const handleSignOut = () => {
     setAuthToken(null);
-    window.localStorage.removeItem("orderflow_active_role");
+    qc.clear();
     onSessionChange();
     pushToast("info", "Signed Out", "Cleared JWT session from browser storage.");
     if (onDataRefresh) onDataRefresh();
   };
 
+  const pendingOrUnreadCount = notifications.filter(
+    (n) => n.delivery_status !== "DELIVERED",
+  ).length;
+
   return (
     <>
-      <header className="h-14 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
-        {/* Left: Mobile Menu + Breadcrumb + Quick Lookup */}
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="h-14 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
+        {/* Left: Mobile Menu + Breadcrumb + Quick Order Jump */}
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
           <div className="md:hidden">
             <IconButton label="Open navigation" onClick={onOpenMobileMenu}>
               <Menu className="w-4 h-4" />
             </IconButton>
           </div>
-          <div className="hidden sm:flex items-center gap-2 text-[13px]">
+          <div className="hidden lg:flex items-center gap-2 text-[13px] shrink-0">
             <span className="text-[var(--text-muted)]">OrderFlow</span>
             <span className="text-[var(--text-muted)]">/</span>
-            <span className="font-semibold text-[var(--text-primary)]">
-              {PAGE_TITLES[currentPage]}
+            <span className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
+              {PAGE_META[currentPage]?.title || currentPage}
             </span>
           </div>
-          <div className="w-48 lg:w-64 hidden md:block ml-2">
-            <SearchField
-              value={quickOrderQuery}
-              onChange={setQuickOrderQuery}
-              onSubmit={handleQuickLookup}
-              placeholder="Jump to order ID (ORD-...)"
-            />
+          <div className="flex sm:hidden text-[13px] font-semibold text-[var(--text-primary)] truncate">
+            {PAGE_META[currentPage]?.title || currentPage}
           </div>
-        </div>
 
-        {/* Right: Actions & Session */}
-        <div className="flex items-center gap-2">
-          {currentPage !== "create-order" && (
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<Plus className="w-3.5 h-3.5" />}
-              onClick={() => onNavigate("create-order")}
-            >
-              Create Order
-            </Button>
+          {session && (
+            <div className="w-44 xl:w-52 hidden xl:block ml-1">
+              <SearchField
+                value={quickOrderQuery}
+                onChange={setQuickOrderQuery}
+                onSubmit={handleQuickLookup}
+                placeholder="Jump order ID (ORD-...)"
+              />
+            </div>
           )}
 
-          <Button
-            variant="secondary"
-            size="sm"
-            leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
-            onClick={() => setConfirmResetOpen(true)}
-            className="hidden lg:inline-flex"
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Open Command Palette (Ctrl+K)"
+            className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap"
           >
-            Reset Seed
-          </Button>
+            <span className="hidden xl:inline">Quick jump...</span>
+            <span className="inline-flex items-center gap-0.5 font-mono text-[10px] px-1 py-0.5 rounded-[4px] bg-[var(--bg-surface)] border border-[var(--border-default)]">
+              <Command className="w-2.5 h-2.5" />K
+            </span>
+          </button>
+        </div>
 
-          <a
-            href={`${ROOT_BASE}/docs`}
-            target="_blank"
-            rel="noreferrer"
-            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
-          >
-            <span>OpenAPI</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
+        {/* Right: Contextual Actions, Notifications, Theme & Account */}
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+          {canAccessPage(session?.role, "create-order") && currentPage !== "create-order" && (
+            <span className="hidden sm:inline-flex">
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => onNavigate("create-order")}
+              >
+                Create Order
+              </Button>
+            </span>
+          )}
+
+          {isAdmin && capabilities?.demo_mode && (
+            <span className="hidden xl:inline-flex">
+              <DropdownMenu
+                trigger={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={loadingFixtures}
+                    leftIcon={<DatabaseZap className="w-3.5 h-3.5" />}
+                  >
+                    Demo Tools
+                  </Button>
+                }
+                items={[
+                  {
+                    id: "load-demo-fixtures",
+                    label: "Load 6 Lifecycle Scenarios",
+                    icon: <DatabaseZap className="w-3.5 h-3.5" />,
+                    onSelect: handleLoadFixtures,
+                  },
+                  {
+                    id: "reset-seed",
+                    label: "Reset Baseline Seed",
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    onSelect: () => setConfirmResetOpen(true),
+                  },
+                ]}
+              />
+            </span>
+          )}
+
+          {isStaff && (
+            <a
+              href={`${ROOT_BASE}/docs`}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden 2xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors whitespace-nowrap"
+            >
+              <span>OpenAPI</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+
+          {/* Real Notifications Popover */}
+          {session && (
+            <div className="relative" ref={notifRef}>
+              <button
+                type="button"
+                aria-label="Notifications"
+                onClick={() => setNotifOpen((v) => !v)}
+                className="relative w-8 h-8 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                {pendingOrUnreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[var(--status-error)] text-white font-mono text-[10px] font-semibold flex items-center justify-center">
+                    {pendingOrUnreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-1.5 w-80 sm:w-96 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] z-40 overflow-hidden">
+                  <div className="px-3.5 py-2.5 border-b border-[var(--border-default)] flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                      Order Notifications ({notifications.length})
+                    </span>
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                      Outbox + Delivered
+                    </span>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-default)]">
+                    {notifications.length === 0 ? (
+                      <div className="p-5 text-center text-[12px] text-[var(--text-secondary)]">
+                        No order notifications recorded for your scope yet.
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            onOpenOrder(n.order_id);
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-semibold text-[var(--accent-primary)]">
+                              {n.order_id}
+                            </span>
+                            <StatusBadge status={n.delivery_status} />
+                          </div>
+                          <div className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                            {n.subject}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2">
+                            {n.body}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <IconButton
             label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
@@ -176,39 +334,24 @@ export const Header: React.FC<HeaderProps> = ({
             {theme === "light" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </IconButton>
 
-          {/* Session / Role Switcher */}
+          {/* Session Menu (zero embedded credentials) */}
           {session ? (
             <DropdownMenu
               trigger={
                 <Button variant="secondary" size="sm" rightIcon={<ChevronDown className="w-3.5 h-3.5" />}>
                   <UserCheck className="w-3.5 h-3.5 text-[var(--status-success)]" />
                   <span className="hidden sm:inline max-w-[120px] truncate">{session.email}</span>
-                  <Badge tone="accent" mono>
-                    {session.role}
-                  </Badge>
+                  <span className="hidden sm:inline-flex">
+                    <Badge tone="accent" mono>
+                      {session.role}
+                    </Badge>
+                  </span>
                 </Button>
               }
               items={[
                 {
-                  id: "switch-admin",
-                  label: "Switch to Admin",
-                  onSelect: () => handleQuickRoleSwitch("admin@orderflow.local", "AdminPassword123!", "Admin"),
-                },
-                {
-                  id: "switch-auditor",
-                  label: "Switch to Fraud Auditor",
-                  onSelect: () =>
-                    handleQuickRoleSwitch("auditor@orderflow.local", "AuditorPassword123!", "Auditor"),
-                },
-                {
-                  id: "switch-customer",
-                  label: "Switch to Customer (CUST-001)",
-                  onSelect: () =>
-                    handleQuickRoleSwitch("customer@orderflow.local", "CustomerPassword123!", "Customer"),
-                },
-                {
                   id: "open-auth",
-                  label: "Credentials Login / Register...",
+                  label: "Switch Account / Sign In...",
                   onSelect: onOpenAuthModal,
                 },
                 {
@@ -221,24 +364,14 @@ export const Header: React.FC<HeaderProps> = ({
               ]}
             />
           ) : (
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon={<LogIn className="w-3.5 h-3.5" />}
-                onClick={onOpenAuthModal}
-              >
-                Sign In
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => handleQuickRoleSwitch("admin@orderflow.local", "AdminPassword123!", "Admin")}
-                className="hidden xl:inline-flex"
-              >
-                Admin
-              </Button>
-            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<LogIn className="w-3.5 h-3.5" />}
+              onClick={onOpenAuthModal}
+            >
+              Sign In
+            </Button>
           )}
         </div>
       </header>

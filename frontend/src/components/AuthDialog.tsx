@@ -1,5 +1,7 @@
 import React, { useState } from "react";
-import { loginAccount, registerAccount } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { fetchAuthCapabilities, loginAccount, registerAccount } from "../api";
+import { queryKeys } from "../api/queryClient";
 import type { AuthSession } from "../types";
 import { Button, Dialog, Input, Tabs, useToast } from "./ui";
 
@@ -9,24 +11,21 @@ interface AuthDialogProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
-const DEMO_CREDENTIALS = [
+const DEMO_ACCOUNT_HINTS = [
   {
-    label: "Admin",
+    label: "Admin Operator",
     email: "admin@orderflow.local",
-    password: "AdminPassword123!",
-    note: "Full workspace & RBAC access",
+    note: "Full operations, inventory & recovery",
   },
   {
     label: "Fraud Auditor",
     email: "auditor@orderflow.local",
-    password: "AuditorPassword123!",
-    note: "Review queue approve/reject",
+    note: "Compliance queue approve/reject & audit",
   },
   {
-    label: "Customer",
+    label: "Customer (CUST-001)",
     email: "customer@orderflow.local",
-    password: "CustomerPassword123!",
-    note: "CUST-001 own-order scope",
+    note: "Own orders & status tracking",
   },
 ];
 
@@ -37,11 +36,18 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
 }) => {
   const { pushToast } = useToast();
   const [tab, setTab] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("admin@orderflow.local");
-  const [password, setPassword] = useState("AdminPassword123!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const { data: capabilities } = useQuery({
+    queryKey: queryKeys.capabilities,
+    queryFn: fetchAuthCapabilities,
+    enabled: open,
+    staleTime: 60_000,
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,30 +69,12 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
     }
   };
 
-  const handleDemoFill = async (demoEmail: string, demoPassword: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-    setLoading(true);
-    setError(null);
-    try {
-      const session = await loginAccount(demoEmail, demoPassword);
-      pushToast("success", "Session Switched", `Signed in as ${session.email} (${session.role})`);
-      onAuthenticated(session);
-      onClose();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Sign-in failed";
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
     <Dialog
       open={open}
       onClose={onClose}
       title="Operator Authentication"
-      description="Sign in with JWT credentials to access protected fulfillment and audit routes."
+      description="Sign in with JWT credentials to access your role-scoped OrderFlow workspace."
       maxWidthClass="max-w-md"
     >
       <div className="space-y-4">
@@ -117,7 +105,8 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="admin@orderflow.local"
+            placeholder="operator@company.com"
+            autoComplete="username"
             required
           />
           <Input
@@ -125,7 +114,8 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••••••"
+            placeholder="Enter account password"
+            autoComplete={tab === "login" ? "current-password" : "new-password"}
             required
           />
 
@@ -145,29 +135,35 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
           </div>
         </form>
 
-        {tab === "login" && (
+        {tab === "login" && capabilities?.demo_mode && (
           <div className="pt-3 border-t border-[var(--border-default)]">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-              Seeded Workspace Accounts
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
+              Development Seeded Identities ({capabilities.environment})
             </div>
+            <p className="text-[11px] text-[var(--text-muted)] mb-2">
+              Click an account to prefill email; enter the environment&apos;s seeded password from local documentation.
+            </p>
             <div className="grid grid-cols-1 gap-1.5">
-              {DEMO_CREDENTIALS.map((cred) => (
+              {DEMO_ACCOUNT_HINTS.map((hint) => (
                 <button
-                  key={cred.label}
+                  key={hint.email}
                   type="button"
                   disabled={loading}
-                  onClick={() => handleDemoFill(cred.email, cred.password)}
+                  onClick={() => {
+                    setEmail(hint.email);
+                    setError(null);
+                  }}
                   className="flex items-center justify-between px-3 py-2 rounded-[6px] border border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
                 >
                   <div>
                     <div className="text-[12px] font-semibold text-[var(--text-primary)]">
-                      {cred.label}
+                      {hint.label}
                     </div>
                     <div className="text-[11px] font-mono text-[var(--text-secondary)]">
-                      {cred.email}
+                      {hint.email}
                     </div>
                   </div>
-                  <span className="text-[11px] text-[var(--text-muted)]">{cred.note}</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{hint.note}</span>
                 </button>
               ))}
             </div>

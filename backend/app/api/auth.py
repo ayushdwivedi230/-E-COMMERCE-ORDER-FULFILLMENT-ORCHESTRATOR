@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models.customer import Customer
 from backend.app.models.user import User
@@ -155,4 +156,13 @@ def get_me(current_user: User = Depends(get_current_user)) -> dict[str, object]:
         "role": current_user.role,
         "customer_id": current_user.customer_id,
         "is_active": current_user.is_active,
+    }
+
+
+@router.get("/capabilities")
+def get_auth_capabilities() -> dict[str, object]:
+    """Expose non-sensitive frontend UI capabilities without bundling credentials."""
+    return {
+        "demo_mode": settings.is_demo_enabled,
+        "environment": settings.APP_ENV,
     }

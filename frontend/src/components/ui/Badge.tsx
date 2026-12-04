@@ -61,6 +61,9 @@ export const StatusBadge: React.FC<{ status: string; className?: string }> = ({
       "HEALTHY",
       "READY",
       "UP",
+      "OPERATIONAL",
+      "PUBLISHED",
+      "DELIVERED",
       "SUCCESS",
       "RESERVED",
       "COMMITTED",
@@ -82,7 +85,7 @@ export const StatusBadge: React.FC<{ status: string; className?: string }> = ({
       "HIGH_RISK",
       "HIGH_RISK_HELD",
       "DOWN",
-      "DEGRADED",
+      "UNAVAILABLE",
       "CANCELLED",
     ].includes(normalized)
   ) {
@@ -91,6 +94,8 @@ export const StatusBadge: React.FC<{ status: string; className?: string }> = ({
   } else if (
     [
       "RETRYING",
+      "DEGRADED",
+      "PENDING",
       "WARNING",
       "MEDIUM",
       "MEDIUM_RISK",
