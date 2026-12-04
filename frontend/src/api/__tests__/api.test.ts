@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { getAuthHeaders, setAuthToken, fetchProducts, processOrder } from "../index";
+import {
+  getAuthHeaders,
+  setAuthToken,
+  setStoredSession,
+  getStoredSession,
+  fetchProducts,
+  processOrder,
+  createAsyncOrder,
+  fetchOrdersPaginated,
+  overrideHeldOrder,
+} from "../index";
 
 describe("OrderFlow Frontend API Client", () => {
   beforeEach(() => {
@@ -18,14 +28,26 @@ describe("OrderFlow Frontend API Client", () => {
     vi.restoreAllMocks();
   });
 
-  it("attaches Bearer token header when auth token is stored", () => {
-    setAuthToken("jwt-test-token");
+  it("manages JWT token and session metadata storage", () => {
+    setStoredSession({
+      access_token: "jwt-access-1",
+      refresh_token: "jwt-refresh-1",
+      role: "admin",
+      email: "admin@orderflow.local",
+      customer_id: null,
+    });
+    expect(getStoredSession()).toEqual({
+      role: "admin",
+      email: "admin@orderflow.local",
+      customer_id: null,
+    });
     expect(getAuthHeaders({ "Content-Type": "application/json" })).toEqual({
-      Authorization: "Bearer jwt-test-token",
+      Authorization: "Bearer jwt-access-1",
       "Content-Type": "application/json",
     });
 
     setAuthToken(null);
+    expect(getStoredSession()).toBeNull();
     expect(getAuthHeaders()).toEqual({});
   });
 
@@ -57,5 +79,45 @@ describe("OrderFlow Frontend API Client", () => {
     expect(init.headers.Authorization).toBe("Bearer jwt-order-tok");
     expect(typeof init.headers["Idempotency-Key"]).toBe("string");
     expect(init.headers["Idempotency-Key"].length).toBeGreaterThan(5);
+  });
+
+  it("posts async orders to /api/orders with Idempotency-Key", async () => {
+    setAuthToken("jwt-async-tok");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ order_id: "ORD-ASYNC-1", status: "RECEIVED" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const accepted = await createAsyncOrder({ customer_id: "CUST-001", items: [] });
+    expect(accepted.status).toBe("RECEIVED");
+    expect(fetchMock.mock.calls[0][0]).toContain("/api/orders");
+  });
+
+  it("parses X-Total-Count header in fetchOrdersPaginated", async () => {
+    setAuthToken("jwt-list");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: (name: string) => (name === "X-Total-Count" ? "42" : null) },
+      json: async () => [{ order_id: "ORD-10", status: "DISPATCHED" }],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const page = await fetchOrdersPaginated({ limit: 15, offset: 0, status: "DISPATCHED" });
+    expect(page.total).toBe(42);
+    expect(page.items).toHaveLength(1);
+    expect(fetchMock.mock.calls[0][0]).toContain("status=DISPATCHED");
+  });
+
+  it("targets /api/fraud-review/{id}/approve when approving held orders", async () => {
+    setAuthToken("jwt-auditor");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ status: "DISPATCHED" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await overrideHeldOrder("ORD-HELD-1", "Verified via phone");
+    expect(fetchMock.mock.calls[0][0]).toContain("/api/fraud-review/ORD-HELD-1/approve");
   });
 });

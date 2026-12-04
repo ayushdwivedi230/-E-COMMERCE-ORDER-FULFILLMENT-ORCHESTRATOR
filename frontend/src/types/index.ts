@@ -1,5 +1,5 @@
 export interface OrderItemState {
-  product_id: string;
+  product_id?: string | null;
   sku: string;
   name: string;
   quantity: number;
@@ -30,7 +30,7 @@ export interface AgentLogEntry {
   message: string;
   execution_time_ms: number;
   timestamp: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
 }
 
 export interface SubstituteRecommendation {
@@ -95,6 +95,13 @@ export interface OrderState {
   agent_execution_logs: AgentLogEntry[];
 }
 
+export interface AsyncOrderAccepted {
+  order_id: string;
+  status: string;
+  message: string;
+  correlation_id?: string;
+}
+
 export interface CustomerHistoryStats {
   customer_id: string;
   total_orders: number;
@@ -151,6 +158,22 @@ export interface OrderSummary {
   fraud_score: number;
   hold_reason?: string;
   tracking_id?: string;
+  created_at: string;
+}
+
+export interface OrdersPageResponse {
+  items: OrderSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface OrderEvent {
+  id: string;
+  from_status: string | null;
+  to_status: string;
+  actor: string;
+  reason?: string;
   created_at: string;
 }
 
@@ -211,6 +234,7 @@ export interface FullOrderDetails {
   order_id: string;
   customer_id: string;
   status: string;
+  retry_count?: number;
   shipping_address: string;
   billing_address?: string;
   payment_method: string;
@@ -235,10 +259,11 @@ export interface FullOrderDetails {
     action: string;
     status: string;
     message: string;
-    details?: Record<string, any>;
+    details?: string | Record<string, unknown>;
     execution_time_ms: number;
     created_at: string;
   }>;
+  events?: OrderEvent[];
   shipment?: {
     tracking_id: string;
     carrier: string;
@@ -250,7 +275,7 @@ export interface FullOrderDetails {
   fraud_reviews: Array<{
     fraud_score: number;
     risk_level: string;
-    reasons: string[];
+    reasons: string[] | string;
     ai_explanation?: string;
     decision: string;
   }>;
@@ -278,9 +303,43 @@ export interface HeldOrder {
   fraud_reviews: Array<{
     fraud_score: number;
     risk_level: string;
-    reasons: string[];
+    reasons: string[] | string;
     ai_explanation?: string;
     decision: string;
   }>;
   notification_draft?: NotificationDraft;
+}
+
+export interface AuthSession {
+  access_token: string;
+  refresh_token?: string;
+  token_type?: string;
+  role: string;
+  email: string;
+  customer_id?: string | null;
+}
+
+export interface SystemHealthResponse {
+  status: string;
+  app_name: string;
+  build_version: string;
+  environment: string;
+}
+
+export interface SystemReadyResponse {
+  status: string;
+  checks: {
+    database: string;
+    redis: string;
+  };
+}
+
+export interface RunLogSummary {
+  order_id: string;
+  customer_id: string;
+  status: string;
+  total_amount: number;
+  fraud_score: number;
+  tracking_id?: string | null;
+  created_at?: string | null;
 }

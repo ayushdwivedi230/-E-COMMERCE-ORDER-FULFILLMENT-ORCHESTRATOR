@@ -6,13 +6,12 @@ async function loginApi(
   request: any,
   email: string,
   password: string,
-): Promise<string> {
+): Promise<{ access_token: string; role: string; email: string; customer_id?: string | null }> {
   const res = await request.post(`${API_URL}/api/auth/login`, {
     data: { email, password },
   });
   expect(res.ok()).toBeTruthy();
-  const body = await res.json();
-  return body.access_token;
+  return res.json();
 }
 
 test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
@@ -20,15 +19,23 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     page,
     request,
   }) => {
-    const customerToken = await loginApi(
+    const customerSession = await loginApi(
       request,
       "customer@orderflow.local",
       "CustomerPassword123!",
     );
 
-    await page.addInitScript((tok: string) => {
-      window.localStorage.setItem("orderflow_access_token", tok);
-    }, customerToken);
+    await page.addInitScript((sess) => {
+      window.localStorage.setItem("orderflow_access_token", sess.access_token);
+      window.localStorage.setItem(
+        "orderflow_session_meta",
+        JSON.stringify({
+          role: sess.role,
+          email: sess.email,
+          customer_id: sess.customer_id ?? null,
+        }),
+      );
+    }, customerSession);
 
     await page.goto("/#/create-order");
     await expect(page.locator("form")).toBeVisible();
@@ -40,20 +47,19 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     await expect(page.getByText(/DISPATCHED/i).first()).toBeVisible();
     await expect(page.getByText(/TRK-/).first()).toBeVisible();
 
-    // Navigate via Order Details button or hash if shown and verify timeline stages
-    const detailsBtn = page.getByRole("button", { name: /Full Audit/i });
-    if ((await detailsBtn.count()) > 0) {
-      await detailsBtn.first().click();
-      await expect(page.getByText(/ValidationAgent/i).first()).toBeVisible();
-      await expect(page.getByText(/DispatchCoordinator/i).first()).toBeVisible();
-    }
+    // Navigate via Order Details button and verify timeline stages
+    const detailsBtn = page.getByRole("button", { name: /Deep Audit View/i });
+    await expect(detailsBtn).toBeVisible();
+    await detailsBtn.click();
+    await expect(page.getByText(/ValidationAgent/i).first()).toBeVisible();
+    await expect(page.getByText(/DispatchCoordinator/i).first()).toBeVisible();
   });
 
   test("Auditor reviews and approves a held high-risk order", async ({
     page,
     request,
   }) => {
-    const adminToken = await loginApi(
+    const adminSession = await loginApi(
       request,
       "admin@orderflow.local",
       "AdminPassword123!",
@@ -62,7 +68,7 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     const idemKey = `e2e-held-${Date.now()}`;
     const createHeldRes = await request.post(`${API_URL}/api/orders/process`, {
       headers: {
-        Authorization: `Bearer ${adminToken}`,
+        Authorization: `Bearer ${adminSession.access_token}`,
         "Idempotency-Key": idemKey,
       },
       data: {
@@ -94,14 +100,22 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     const heldOrder = await createHeldRes.json();
     expect(heldOrder.dispatch_status).toBe("HELD");
 
-    const auditorToken = await loginApi(
+    const auditorSession = await loginApi(
       request,
       "auditor@orderflow.local",
       "AuditorPassword123!",
     );
-    await page.addInitScript((tok: string) => {
-      window.localStorage.setItem("orderflow_access_token", tok);
-    }, auditorToken);
+    await page.addInitScript((sess) => {
+      window.localStorage.setItem("orderflow_access_token", sess.access_token);
+      window.localStorage.setItem(
+        "orderflow_session_meta",
+        JSON.stringify({
+          role: sess.role,
+          email: sess.email,
+          customer_id: sess.customer_id ?? null,
+        }),
+      );
+    }, auditorSession);
 
     await page.goto("/#/fraud-review");
     await expect(page.getByText(heldOrder.order_id).first()).toBeVisible();
@@ -120,7 +134,7 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     const verifyRes = await request.get(
       `${API_URL}/api/orders/${heldOrder.order_id}`,
       {
-        headers: { Authorization: `Bearer ${auditorToken}` },
+        headers: { Authorization: `Bearer ${auditorSession.access_token}` },
       },
     );
     expect(verifyRes.ok()).toBeTruthy();

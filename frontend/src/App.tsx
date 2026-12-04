@@ -1,23 +1,39 @@
-import { useState, useEffect, useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ThemeProvider } from "./context/ThemeContext";
+import { AuthDialog } from "./components/AuthDialog";
+import { Header } from "./components/layout/Header";
+import { OrderFlowLogo } from "./components/layout/OrderFlowLogo";
 import { Sidebar } from "./components/layout/Sidebar";
 import type { NavPage } from "./components/layout/Sidebar";
-import { Header } from "./components/layout/Header";
-import { DashboardPage } from "./pages/DashboardPage";
-import { CreateOrderPage } from "./pages/CreateOrderPage";
-import { OrderManagementPage } from "./pages/OrderManagementPage";
+import { Drawer, ToastProvider } from "./components/ui";
 import { AgentMonitoringPage } from "./pages/AgentMonitoringPage";
+import { CreateOrderPage } from "./pages/CreateOrderPage";
+import { DashboardPage } from "./pages/DashboardPage";
 import { FraudReviewPage } from "./pages/FraudReviewPage";
+import { InventoryPage } from "./pages/InventoryPage";
 import { OrderDetailsPage } from "./pages/OrderDetailsPage";
+import { OrderManagementPage } from "./pages/OrderManagementPage";
+import { SystemHealthPage } from "./pages/SystemHealthPage";
 import { useOrderWebSocket } from "./hooks/useOrderWebSocket";
-import { fetchHeldOrders } from "./api";
+import { fetchHeldOrders, getStoredSession } from "./api";
+
+const VALID_PAGES: NavPage[] = [
+  "dashboard",
+  "orders",
+  "create-order",
+  "inventory",
+  "fraud-review",
+  "order-details",
+  "agents",
+  "system-health",
+];
 
 function getInitialRoute(): { page: NavPage; orderId: string | null } {
   if (typeof window === "undefined") return { page: "dashboard", orderId: null };
   const params = new URLSearchParams(window.location.search);
   const queryPage = params.get("page") as NavPage | null;
   const queryId = params.get("id");
-  if (queryPage && ["dashboard", "create-order", "orders", "agents", "fraud-review", "order-details"].includes(queryPage)) {
+  if (queryPage && VALID_PAGES.includes(queryPage)) {
     return { page: queryPage, orderId: queryId };
   }
   const hash = window.location.hash.replace("#/", "").replace("#", "");
@@ -26,35 +42,35 @@ function getInitialRoute(): { page: NavPage; orderId: string | null } {
     const id = queryIdx !== -1 ? hash.substring(queryIdx + 4) : null;
     return { page: "order-details", orderId: id };
   }
-  if (["dashboard", "create-order", "orders", "agents", "fraud-review", "order-details"].includes(hash)) {
+  if (VALID_PAGES.includes(hash as NavPage)) {
     return { page: hash as NavPage, orderId: null };
   }
   return { page: "dashboard", orderId: null };
 }
 
-export function AppContent() {
+function AppContent() {
   const initial = getInitialRoute();
   const [currentPage, setCurrentPage] = useState<NavPage>(initial.page);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(initial.orderId);
+  const [preselectedSku, setPreselectedSku] = useState<string | null>(null);
   const [heldOrdersCount, setHeldOrdersCount] = useState<number>(0);
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [session, setSession] = useState(() => getStoredSession());
 
-  // Route listener for deep-linking (supporting both query params and hash routes)
   useEffect(() => {
     const syncRoute = () => {
-      // Check query parameters first (?page=...&id=...)
       const params = new URLSearchParams(window.location.search);
-      const queryPage = params.get("page");
+      const queryPage = params.get("page") as NavPage | null;
       const queryId = params.get("id");
-      if (queryId) {
-        setSelectedOrderId(queryId);
-      }
-      if (queryPage && ["dashboard", "create-order", "orders", "agents", "fraud-review", "order-details"].includes(queryPage)) {
-        setCurrentPage(queryPage as NavPage);
+      if (queryId) setSelectedOrderId(queryId);
+      if (queryPage && VALID_PAGES.includes(queryPage)) {
+        setCurrentPage(queryPage);
         return;
       }
 
-      // Check hash route fallback (#/page or #page)
       const hash = window.location.hash.replace("#/", "").replace("#", "");
       if (hash.startsWith("order-details")) {
         setCurrentPage("order-details");
@@ -63,13 +79,10 @@ export function AppContent() {
           const id = hash.substring(queryIdx + 4);
           if (id) setSelectedOrderId(id);
         }
-      } else if (
-        ["dashboard", "create-order", "orders", "agents", "fraud-review", "order-details"].includes(hash)
-      ) {
+      } else if (VALID_PAGES.includes(hash as NavPage)) {
         setCurrentPage(hash as NavPage);
       }
     };
-    syncRoute();
     window.addEventListener("hashchange", syncRoute);
     window.addEventListener("popstate", syncRoute);
     return () => {
@@ -78,117 +91,170 @@ export function AppContent() {
     };
   }, []);
 
-  // Poll / update held orders count for sidebar badge
-  const updateHeldCount = useCallback(async () => {
-    try {
-      const held = await fetchHeldOrders();
-      setHeldOrdersCount(held.length);
-    } catch {
-      // silent
-    }
+  useEffect(() => {
+    let cancelled = false;
+    fetchHeldOrders()
+      .then((held) => {
+        if (!cancelled) setHeldOrdersCount(held.length);
+      })
+      .catch(() => {
+        if (!cancelled) setHeldOrdersCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTrigger, session]);
+
+  const handleWsEvent = useCallback(() => {
+    setRefreshTrigger((prev) => prev + 1);
   }, []);
 
-  useEffect(() => {
-    updateHeldCount();
-  }, [updateHeldCount, refreshTrigger]);
+  const { isConnected } = useOrderWebSocket(handleWsEvent);
 
-  // Live WebSocket integration
-  const { isConnected } = useOrderWebSocket(
-    useCallback(() => {
-      // Whenever an order is processed, overridden or rejected via WebSocket, refresh counts
-      updateHeldCount();
-      setRefreshTrigger((prev) => prev + 1);
-    }, [updateHeldCount])
-  );
-
-  const handleNavigate = (page: NavPage) => {
+  const navigate = (page: NavPage) => {
     setCurrentPage(page);
-    window.location.hash = `#/${page}`;
+    setMobileMenuOpen(false);
+    if (page !== "order-details") {
+      window.location.hash = `#/${page}`;
+    } else if (selectedOrderId) {
+      window.location.hash = `#/order-details?id=${selectedOrderId}`;
+    } else {
+      window.location.hash = `#/order-details`;
+    }
   };
 
-  const handleViewOrder = (orderId: string) => {
+  const openOrderDetails = (orderId: string) => {
     setSelectedOrderId(orderId);
     setCurrentPage("order-details");
     window.location.hash = `#/order-details?id=${orderId}`;
   };
 
+  const handleCreateWithSku = (sku: string) => {
+    setPreselectedSku(sku);
+    navigate("create-order");
+  };
+
+  const refreshAll = () => setRefreshTrigger((prev) => prev + 1);
+
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 font-sans overflow-hidden">
-      {/* Modern Enterprise Sidebar Navigation */}
+    <div className="min-h-screen flex bg-[var(--bg-app)] text-[var(--text-primary)]">
       <Sidebar
         currentPage={currentPage}
-        onNavigate={handleNavigate}
+        onNavigate={navigate}
         heldCount={heldOrdersCount}
         isConnected={isConnected}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        userRole={session?.role}
       />
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Sticky Top Header */}
+      <div className="flex-1 flex flex-col min-w-0">
         <Header
           currentPage={currentPage}
-          onNavigate={handleNavigate}
-          onDataRefresh={() => {
-            updateHeldCount();
-            setRefreshTrigger((prev) => prev + 1);
-          }}
+          onNavigate={navigate}
+          onOpenOrder={openOrderDetails}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
+          session={session}
+          onSessionChange={() => setSession(getStoredSession())}
+          onDataRefresh={refreshAll}
         />
 
-        {/* Dynamic Page Router */}
-        <main className="flex-1 overflow-y-auto p-6 lg:p-8">
-          <div className="w-full max-w-[1750px] mx-auto space-y-6">
+        <main className="flex-1 overflow-y-auto p-6 lg:p-8" key={`${currentPage}-${refreshTrigger}`}>
+          <div className="max-w-7xl mx-auto">
             {currentPage === "dashboard" && (
               <DashboardPage
-                key={refreshTrigger}
-                onViewOrder={handleViewOrder}
-                onNavigateToFraud={() => setCurrentPage("fraud-review")}
+                onViewOrder={openOrderDetails}
+                onNavigateToFraud={() => navigate("fraud-review")}
               />
             )}
-
-            {currentPage === "create-order" && (
-              <CreateOrderPage
-                onOrderCreated={() => {
-                  updateHeldCount();
-                  setRefreshTrigger((prev) => prev + 1);
-                }}
-                onViewOrderDetails={handleViewOrder}
-              />
-            )}
-
             {currentPage === "orders" && (
               <OrderManagementPage
-                key={refreshTrigger}
-                onViewOrder={handleViewOrder}
-                onNavigateToCreate={() => setCurrentPage("create-order")}
+                onViewOrder={openOrderDetails}
+                onNavigateToCreate={() => navigate("create-order")}
+                onRequireAuth={() => setAuthModalOpen(true)}
               />
             )}
-
-            {currentPage === "agents" && (
-              <AgentMonitoringPage key={refreshTrigger} />
+            {currentPage === "create-order" && (
+              <CreateOrderPage
+                initialSku={preselectedSku}
+                onOrderCreated={() => refreshAll()}
+                onViewOrderDetails={openOrderDetails}
+                onRequireAuth={() => setAuthModalOpen(true)}
+              />
             )}
-
+            {currentPage === "inventory" && (
+              <InventoryPage onCreateWithSku={handleCreateWithSku} />
+            )}
             {currentPage === "fraud-review" && (
               <FraudReviewPage
-                key={refreshTrigger}
-                onViewOrderDetails={handleViewOrder}
-                onRefreshMetrics={() => {
-                  updateHeldCount();
-                  setRefreshTrigger((prev) => prev + 1);
-                }}
+                onViewOrderDetails={openOrderDetails}
+                onRefreshMetrics={refreshAll}
+                onRequireAuth={() => setAuthModalOpen(true)}
               />
             )}
-
             {currentPage === "order-details" && (
               <OrderDetailsPage
-                key={selectedOrderId || "empty"}
                 orderId={selectedOrderId}
-                onBack={() => setCurrentPage("orders")}
-                onSelectOrder={(id) => setSelectedOrderId(id)}
+                onSelectOrder={openOrderDetails}
+                onBack={() => navigate("orders")}
+                onRequireAuth={() => setAuthModalOpen(true)}
               />
+            )}
+            {currentPage === "agents" && <AgentMonitoringPage />}
+            {currentPage === "system-health" && (
+              <SystemHealthPage onViewOrder={openOrderDetails} userRole={session?.role} />
             )}
           </div>
         </main>
       </div>
+
+      {/* Mobile Navigation Drawer */}
+      <Drawer
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title="OrderFlow Navigation"
+      >
+        <div className="mb-4 pb-3 border-b border-[var(--border-default)]">
+          <OrderFlowLogo />
+        </div>
+        <div className="space-y-1">
+          {(
+            [
+              ["dashboard", "Overview"],
+              ["orders", "Orders"],
+              ["create-order", "Create Order"],
+              ["inventory", "Inventory"],
+              ["fraud-review", "Fraud Review"],
+              ["order-details", "Order Details"],
+              ["agents", "Agent Telemetry"],
+              ["system-health", "System Health"],
+            ] as Array<[NavPage, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => navigate(id)}
+              className={`w-full px-3 py-2 rounded-[6px] text-left text-[13px] font-medium cursor-pointer ${
+                currentPage === id
+                  ? "bg-[var(--accent-tint)] text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </Drawer>
+
+      <AuthDialog
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={() => {
+          setSession(getStoredSession());
+          refreshAll();
+        }}
+      />
     </div>
   );
 }
@@ -196,7 +262,9 @@ export function AppContent() {
 export function App() {
   return (
     <ThemeProvider>
-      <AppContent />
+      <ToastProvider>
+        <AppContent />
+      </ToastProvider>
     </ThemeProvider>
   );
 }

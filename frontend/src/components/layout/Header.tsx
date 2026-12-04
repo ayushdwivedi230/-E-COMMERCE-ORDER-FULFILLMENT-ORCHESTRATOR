@@ -1,156 +1,257 @@
 import React, { useState } from "react";
 import {
-  Sun,
+  ChevronDown,
+  ExternalLink,
+  LogIn,
+  LogOut,
+  Menu,
   Moon,
   Plus,
   RotateCcw,
-  ShieldCheck,
-  Server,
+  Sun,
+  UserCheck,
 } from "lucide-react";
 import { useTheme } from "../../context/ThemeContext";
-import { reseedDatabase } from "../../api";
+import { ROOT_BASE, loginAccount, reseedDatabase, setAuthToken } from "../../api";
 import type { NavPage } from "./Sidebar";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  DropdownMenu,
+  IconButton,
+  SearchField,
+  useToast,
+} from "../ui";
 
 interface HeaderProps {
   currentPage: NavPage;
   onNavigate: (page: NavPage) => void;
+  onOpenOrder: (orderId: string) => void;
+  onOpenMobileMenu: () => void;
+  onOpenAuthModal: () => void;
+  session: { role: string; email: string; customer_id?: string | null } | null;
+  onSessionChange: () => void;
   onDataRefresh?: () => void;
 }
+
+const PAGE_TITLES: Record<NavPage, string> = {
+  dashboard: "Overview",
+  orders: "Orders",
+  "create-order": "Create Order",
+  inventory: "Inventory",
+  "fraud-review": "Fraud Review",
+  "order-details": "Order Details",
+  agents: "Agent Telemetry",
+  "system-health": "System Health",
+};
 
 export const Header: React.FC<HeaderProps> = ({
   currentPage,
   onNavigate,
+  onOpenOrder,
+  onOpenMobileMenu,
+  onOpenAuthModal,
+  session,
+  onSessionChange,
   onDataRefresh,
 }) => {
   const { theme, toggleTheme } = useTheme();
-  const [isResetting, setIsResetting] = useState(false);
-  const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const { pushToast } = useToast();
+  const [quickOrderQuery, setQuickOrderQuery] = useState("");
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
-  const getPageMeta = (page: NavPage) => {
-    switch (page) {
-      case "dashboard":
-        return {
-          title: "Executive Dashboard",
-          subtitle: "Enterprise metrics, live fulfillment stream & automated fraud analytics",
-        };
-      case "create-order":
-        return {
-          title: "Create & Orchestrate Order",
-          subtitle: "Trigger the 5-Agent sequential pipeline with deterministic rules & fraud escalation",
-        };
-      case "orders":
-        return {
-          title: "Order Management",
-          subtitle: "Live database inventory of all processed orders, dispatch tracking & audit states",
-        };
-      case "agents":
-        return {
-          title: "Specialised Agent Monitoring",
-          subtitle: "Real-time telemetry, latencies, and execution outputs for all 5 Microsoft Agent Framework agents",
-        };
-      case "fraud-review":
-        return {
-          title: "Fraud Escalation Review Queue",
-          subtitle: "Auditor inspection console with AI reasoning, prior dispute history, and manual override controls",
-        };
-      case "order-details":
-        return {
-          title: "Order Fulfillment Details",
-          subtitle: "Deep audit view with agent execution timeline, decimal pricing, and courier tracking",
-        };
-      default:
-        return { title: "Operations Console", subtitle: "Order Fulfillment Orchestrator" };
+  const handleQuickLookup = () => {
+    const trimmed = quickOrderQuery.trim().toUpperCase();
+    if (!trimmed) return;
+    onOpenOrder(trimmed);
+    setQuickOrderQuery("");
+  };
+
+  const handleConfirmReset = async () => {
+    setResetting(true);
+    try {
+      await reseedDatabase();
+      pushToast("success", "Baseline Data Restored", "Catalog SKUs, customers, and sample history re-seeded.");
+      if (onDataRefresh) onDataRefresh();
+      setConfirmResetOpen(false);
+    } catch (err: unknown) {
+      pushToast(
+        "error",
+        "Reset Failed",
+        err instanceof Error ? err.message : "Could not re-seed database",
+      );
+    } finally {
+      setResetting(false);
     }
   };
 
-  const meta = getPageMeta(currentPage);
-
-  const handleResetData = async () => {
-    if (!confirm("Reset database to baseline sample customers, products, and historical memory?")) return;
-    setIsResetting(true);
+  const handleQuickRoleSwitch = async (email: string, password: string, label: string) => {
     try {
-      await reseedDatabase();
-      setResetMessage("Sample database refreshed successfully.");
+      const res = await loginAccount(email, password);
+      window.localStorage.setItem("orderflow_active_role", `${label} (${res.role})`);
+      onSessionChange();
+      pushToast("success", "Signed In", `${res.email} (${res.role})`);
       if (onDataRefresh) onDataRefresh();
-      setTimeout(() => setResetMessage(null), 3500);
-    } catch (e: any) {
-      alert("Failed to reset seed data: " + e.message);
-    } finally {
-      setIsResetting(false);
+    } catch (err: unknown) {
+      pushToast("error", "Sign-In Failed", err instanceof Error ? err.message : "Invalid credentials");
     }
+  };
+
+  const handleSignOut = () => {
+    setAuthToken(null);
+    window.localStorage.removeItem("orderflow_active_role");
+    onSessionChange();
+    pushToast("info", "Signed Out", "Cleared JWT session from browser storage.");
+    if (onDataRefresh) onDataRefresh();
   };
 
   return (
-    <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-20 px-8 py-4 flex items-center justify-between">
-      <div>
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-xl font-bold text-slate-100 tracking-tight">
-            {meta.title}
-          </h1>
-          <span className="flex items-center gap-1.5 text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            FastAPI Connected
-          </span>
-        </div>
-        <p className="text-sm text-slate-400 mt-1">
-          {meta.subtitle}
-        </p>
-      </div>
-
-      <div className="flex items-center gap-3">
-        {resetMessage && (
-          <div className="text-sm font-semibold text-emerald-400 bg-emerald-950/60 border border-emerald-800 px-3 py-1.5 rounded-lg">
-            {resetMessage}
+    <>
+      <header className="h-14 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        {/* Left: Mobile Menu + Breadcrumb + Quick Lookup */}
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="md:hidden">
+            <IconButton label="Open navigation" onClick={onOpenMobileMenu}>
+              <Menu className="w-4 h-4" />
+            </IconButton>
           </div>
-        )}
+          <div className="hidden sm:flex items-center gap-2 text-[13px]">
+            <span className="text-[var(--text-muted)]">OrderFlow</span>
+            <span className="text-[var(--text-muted)]">/</span>
+            <span className="font-semibold text-[var(--text-primary)]">
+              {PAGE_TITLES[currentPage]}
+            </span>
+          </div>
+          <div className="w-48 lg:w-64 hidden md:block ml-2">
+            <SearchField
+              value={quickOrderQuery}
+              onChange={setQuickOrderQuery}
+              onSubmit={handleQuickLookup}
+              placeholder="Jump to order ID (ORD-...)"
+            />
+          </div>
+        </div>
 
-        {/* Reset Database Seed Button */}
-        <button
-          onClick={handleResetData}
-          disabled={isResetting}
-          title="Reset database to baseline sample customers, products, and order history"
-          className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700/80 border border-slate-700/60 transition disabled:opacity-50"
-        >
-          <RotateCcw className={`w-4 h-4 text-slate-400 ${isResetting ? "animate-spin" : ""}`} />
-          <span className="hidden sm:inline">Reset Baseline Data</span>
-        </button>
-
-        {/* New Order Button */}
-        {currentPage !== "create-order" && (
-          <button
-            onClick={() => onNavigate("create-order")}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold text-white bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 shadow-md shadow-indigo-600/30 transition"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create Order</span>
-          </button>
-        )}
-
-        {/* Theme Toggle Button */}
-        <button
-          onClick={toggleTheme}
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-          className="p-2.5 rounded-xl text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700/80 border border-slate-700/60 transition"
-        >
-          {theme === "dark" ? (
-            <Sun className="w-5 h-5 text-amber-400" />
-          ) : (
-            <Moon className="w-5 h-5 text-indigo-400" />
+        {/* Right: Actions & Session */}
+        <div className="flex items-center gap-2">
+          {currentPage !== "create-order" && (
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Plus className="w-3.5 h-3.5" />}
+              onClick={() => onNavigate("create-order")}
+            >
+              Create Order
+            </Button>
           )}
-        </button>
 
-        {/* System Endpoint Link */}
-        <a
-          href="http://localhost:8000/docs"
-          target="_blank"
-          rel="noreferrer"
-          title="Open Swagger OpenAPI Documentation"
-          className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-mono text-slate-400 hover:text-slate-200 bg-slate-950/80 border border-slate-800 transition"
-        >
-          <Server className="w-4 h-4 text-indigo-400" />
-          <span>API Docs</span>
-        </a>
-      </div>
-    </header>
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+            onClick={() => setConfirmResetOpen(true)}
+            className="hidden lg:inline-flex"
+          >
+            Reset Seed
+          </Button>
+
+          <a
+            href={`${ROOT_BASE}/docs`}
+            target="_blank"
+            rel="noreferrer"
+            className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+          >
+            <span>OpenAPI</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+
+          <IconButton
+            label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            variant="secondary"
+            size="sm"
+            onClick={toggleTheme}
+          >
+            {theme === "light" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+          </IconButton>
+
+          {/* Session / Role Switcher */}
+          {session ? (
+            <DropdownMenu
+              trigger={
+                <Button variant="secondary" size="sm" rightIcon={<ChevronDown className="w-3.5 h-3.5" />}>
+                  <UserCheck className="w-3.5 h-3.5 text-[var(--status-success)]" />
+                  <span className="hidden sm:inline max-w-[120px] truncate">{session.email}</span>
+                  <Badge tone="accent" mono>
+                    {session.role}
+                  </Badge>
+                </Button>
+              }
+              items={[
+                {
+                  id: "switch-admin",
+                  label: "Switch to Admin",
+                  onSelect: () => handleQuickRoleSwitch("admin@orderflow.local", "AdminPassword123!", "Admin"),
+                },
+                {
+                  id: "switch-auditor",
+                  label: "Switch to Fraud Auditor",
+                  onSelect: () =>
+                    handleQuickRoleSwitch("auditor@orderflow.local", "AuditorPassword123!", "Auditor"),
+                },
+                {
+                  id: "switch-customer",
+                  label: "Switch to Customer (CUST-001)",
+                  onSelect: () =>
+                    handleQuickRoleSwitch("customer@orderflow.local", "CustomerPassword123!", "Customer"),
+                },
+                {
+                  id: "open-auth",
+                  label: "Credentials Login / Register...",
+                  onSelect: onOpenAuthModal,
+                },
+                {
+                  id: "sign-out",
+                  label: "Sign Out",
+                  icon: <LogOut className="w-3.5 h-3.5" />,
+                  danger: true,
+                  onSelect: handleSignOut,
+                },
+              ]}
+            />
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<LogIn className="w-3.5 h-3.5" />}
+                onClick={onOpenAuthModal}
+              >
+                Sign In
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => handleQuickRoleSwitch("admin@orderflow.local", "AdminPassword123!", "Admin")}
+                className="hidden xl:inline-flex"
+              >
+                Admin
+              </Button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      <ConfirmDialog
+        open={confirmResetOpen}
+        onClose={() => setConfirmResetOpen(false)}
+        onConfirm={handleConfirmReset}
+        title="Reset Baseline Catalog & Customers"
+        message="Re-seeds sample customers, products, historical orders, and demo RBAC accounts idempotently without dropping tables."
+        confirmLabel="Reset Baseline Data"
+        loading={resetting}
+      />
+    </>
   );
 };

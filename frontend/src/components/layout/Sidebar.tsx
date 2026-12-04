@@ -1,29 +1,48 @@
 import React from "react";
 import {
-  LayoutDashboard,
-  PlusCircle,
-  PackageSearch,
-  Bot,
-  ShieldAlert,
-  FileText,
-  Boxes,
   Activity,
-  ShieldCheck,
+  Bot,
+  Boxes,
+  FileText,
+  LayoutDashboard,
+  PackageSearch,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PlusSquare,
+  ShieldAlert,
 } from "lucide-react";
+import { OrderFlowLogo } from "./OrderFlowLogo";
 
 export type NavPage =
   | "dashboard"
-  | "create-order"
   | "orders"
-  | "agents"
+  | "create-order"
+  | "inventory"
   | "fraud-review"
-  | "order-details";
+  | "order-details"
+  | "agents"
+  | "system-health";
+
+interface NavItem {
+  id: NavPage;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  badge?: number;
+}
+
+interface NavGroup {
+  label: string;
+  items: NavItem[];
+}
 
 interface SidebarProps {
   currentPage: NavPage;
   onNavigate: (page: NavPage) => void;
   heldCount?: number;
   isConnected: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  userRole?: string | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -31,155 +50,158 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNavigate,
   heldCount = 0,
   isConnected,
+  collapsed,
+  onToggleCollapse,
+  userRole,
 }) => {
-  const navItems = [
+  const canViewFraudQueue = !userRole || userRole === "fraud_auditor" || userRole === "admin";
+
+  const groups: NavGroup[] = [
     {
-      id: "dashboard" as NavPage,
-      label: "Dashboard",
-      icon: LayoutDashboard,
-      description: "Metrics & SaaS Analytics",
+      label: "WORKSPACE",
+      items: [
+        { id: "dashboard", label: "Overview", icon: LayoutDashboard },
+        { id: "orders", label: "Orders", icon: PackageSearch },
+        { id: "create-order", label: "Create Order", icon: PlusSquare },
+        { id: "inventory", label: "Inventory", icon: Boxes },
+      ],
     },
     {
-      id: "create-order" as NavPage,
-      label: "Create Order",
-      icon: PlusCircle,
-      description: "Pipeline Trigger & Demos",
+      label: "OPERATIONS",
+      items: [
+        ...(canViewFraudQueue
+          ? [
+              {
+                id: "fraud-review" as NavPage,
+                label: "Fraud Review",
+                icon: ShieldAlert,
+                badge: heldCount > 0 ? heldCount : undefined,
+              },
+            ]
+          : []),
+        { id: "order-details", label: "Order Details", icon: FileText },
+      ],
     },
     {
-      id: "orders" as NavPage,
-      label: "Order Management",
-      icon: PackageSearch,
-      description: "All Orders & Statuses",
-    },
-    {
-      id: "agents" as NavPage,
-      label: "Agent Monitoring",
-      icon: Bot,
-      description: "5-Agent Telemetry & Logs",
-    },
-    {
-      id: "fraud-review" as NavPage,
-      label: "Fraud Review",
-      icon: ShieldAlert,
-      description: "Escalation Queue & Audit",
-      badge: heldCount > 0 ? heldCount : undefined,
-      badgeColor: "bg-rose-500 text-white",
-    },
-    {
-      id: "order-details" as NavPage,
-      label: "Order Details",
-      icon: FileText,
-      description: "Timeline, Pricing & Dispatch",
+      label: "SYSTEM",
+      items: [
+        { id: "agents", label: "Agent Telemetry", icon: Bot },
+        { id: "system-health", label: "System Health", icon: Activity },
+      ],
     },
   ];
 
   return (
-    <aside className="w-72 flex-shrink-0 flex flex-col bg-slate-900 border-r border-slate-800 transition-colors duration-200">
-      {/* Brand Header */}
-      <div className="p-4 border-b border-slate-800/80 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-violet-500 flex items-center justify-center shadow-lg shadow-indigo-600/30 text-white font-black text-sm tracking-wider">
-            OF
-          </div>
-          <div>
-            <div className="font-bold text-sm text-slate-100 flex items-center gap-2 tracking-tight">
-              <span>Order Fulfillment</span>
-            </div>
-            <div className="text-xs text-slate-400 font-medium">
-              Orchestrator
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* System Status Pill */}
-      <div className="px-4 py-2.5 bg-slate-950/60 border-b border-slate-800/60 flex items-center justify-between text-xs">
-        <span className="text-slate-300 flex items-center gap-1.5 font-medium">
-          <Activity className="w-4 h-4 text-indigo-400" />
-          Live WebSocket
-        </span>
-        <span
-          className={`flex items-center gap-1.5 font-mono font-semibold px-2.5 py-0.5 rounded-full text-xs ${
-            isConnected
-              ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-              : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-          }`}
+    <aside
+      className={`${
+        collapsed ? "w-16" : "w-60"
+      } shrink-0 hidden md:flex flex-col bg-[var(--bg-surface)] border-r border-[var(--border-default)] transition-[width] duration-150 select-none`}
+    >
+      {/* Workspace Brand */}
+      <div className="h-14 px-3.5 border-b border-[var(--border-default)] flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => onNavigate("dashboard")}
+          className="flex items-center text-left focus:outline-none cursor-pointer"
         >
-          <span
-            className={`w-2 h-2 rounded-full ${
-              isConnected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
-            }`}
-          />
-          {isConnected ? "ONLINE" : "RECONNECTING"}
-        </span>
+          <OrderFlowLogo compact={collapsed} />
+        </button>
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
-      {/* Navigation Links */}
-      <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
-        <div className="px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
-          Core Operations
+      {collapsed && (
+        <div className="px-3 py-2 border-b border-[var(--border-default)] flex justify-center">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="w-8 h-8 rounded-[6px] inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition-colors cursor-pointer"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
         </div>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = currentPage === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onNavigate(item.id)}
-              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-left text-sm font-semibold transition-all group ${
-                isActive
-                  ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-bold"
-                  : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <Icon
-                  className={`w-5 h-5 flex-shrink-0 transition ${
-                    isActive
-                      ? "text-white"
-                      : "text-slate-400 group-hover:text-indigo-400"
-                  }`}
-                />
-                <div className="truncate">
-                  <div className="leading-tight text-sm">{item.label}</div>
-                  <div
-                    className={`text-xs font-normal truncate mt-0.5 ${
-                      isActive ? "text-indigo-200" : "text-slate-400"
+      )}
+
+      {/* Navigation Groups */}
+      <nav className="flex-1 px-2.5 py-4 space-y-5 overflow-y-auto" aria-label="Primary Navigation">
+        {groups.map((group) => (
+          <div key={group.label}>
+            {!collapsed && (
+              <div className="px-2.5 mb-1.5 text-[11px] font-semibold tracking-[0.06em] uppercase text-[var(--text-muted)]">
+                {group.label}
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = currentPage === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onNavigate(item.id)}
+                    title={collapsed ? item.label : undefined}
+                    className={`w-full h-9 px-2.5 rounded-[6px] flex items-center justify-between text-[13px] transition-colors cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-tint)] text-[var(--accent-primary)] font-semibold"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] font-medium"
                     }`}
                   >
-                    {item.description}
-                  </div>
-                </div>
-              </div>
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? "text-[var(--accent-primary)]" : "text-[var(--text-muted)]"
+                        }`}
+                      />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </span>
 
-              {item.badge !== undefined && (
-                <span
-                  className={`px-2 py-0.5 rounded-full text-xs font-bold font-mono ${item.badgeColor}`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                    {!collapsed && item.badge !== undefined && (
+                      <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--status-error-bg)] text-[var(--status-error)] border border-[var(--status-error-border)] font-mono text-[11px] font-medium tabular-nums">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </nav>
 
-      {/* Footer Info */}
-      <div className="p-4 border-t border-slate-800/80 bg-slate-950/40 text-xs space-y-1.5">
-        <div className="flex items-center justify-between text-slate-400">
-          <span className="flex items-center gap-1.5 font-medium">
-            <Boxes className="w-4 h-4 text-indigo-400" />
-            Framework
-          </span>
-          <span className="font-mono font-semibold text-slate-200">MSFT Agent v1.26</span>
-        </div>
-        <div className="flex items-center justify-between text-slate-400">
-          <span className="flex items-center gap-1.5 font-medium">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            Security
-          </span>
-          <span className="font-mono text-emerald-400">Active Monitoring</span>
-        </div>
+      {/* Stream Connection Status */}
+      <div className="px-3.5 py-3 border-t border-[var(--border-default)] flex items-center justify-between text-[12px]">
+        {!collapsed ? (
+          <>
+            <span className="text-[var(--text-secondary)] font-medium">Event Stream</span>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--text-primary)]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  isConnected ? "bg-[var(--status-success)]" : "bg-[var(--status-warning)]"
+                }`}
+              />
+              {isConnected ? "Connected" : "Polling"}
+            </span>
+          </>
+        ) : (
+          <span
+            className={`w-2 h-2 rounded-full mx-auto ${
+              isConnected ? "bg-[var(--status-success)]" : "bg-[var(--status-warning)]"
+            }`}
+            title={isConnected ? "Event Stream Connected" : "Event Stream Polling"}
+          />
+        )}
       </div>
     </aside>
   );
