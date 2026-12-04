@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.api.agents import router as agents_router
+from backend.app.api.analytics import router as analytics_router
 from backend.app.api.auth import router as auth_router
 from backend.app.api.customers import router as customers_router
 from backend.app.api.dashboard import router as dashboard_router
@@ -114,6 +115,7 @@ app.include_router(products_router)
 app.include_router(customers_router)
 app.include_router(agents_router)
 app.include_router(dashboard_router)
+app.include_router(analytics_router)
 app.include_router(operations_router)
 app.include_router(websocket_router)
 

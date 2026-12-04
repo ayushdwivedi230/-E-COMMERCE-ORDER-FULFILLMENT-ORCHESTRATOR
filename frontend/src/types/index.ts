@@ -475,3 +475,46 @@ export interface AppNotification {
   delivery_status: string;
   timestamp: string | null;
 }
+
+export interface AnalyticsOverviewResponse {
+  window_days: number;
+  summary: {
+    total_orders: number;
+    dispatched_orders: number;
+    success_rate_pct: number;
+    total_value: number;
+    in_progress: number;
+    pending_fraud_reviews: number;
+    out_of_stock_count: number;
+    failed_orders: number;
+    retried_orders: number;
+    avg_order_latency_ms: number;
+    previous_period_orders: number;
+    previous_period_dispatched: number;
+  };
+  daily_trends: Array<{
+    date: string;
+    orders: number;
+    dispatched: number;
+    failed: number;
+    revenue: number;
+  }>;
+  status_distribution: Array<{ status: string; count: number }>;
+  latency_distribution: Array<{ bucket: string; count: number }>;
+  stage_durations: Array<{
+    stage: string;
+    executions: number;
+    avg_ms: number;
+    max_ms: number;
+  }>;
+  top_products: Array<{
+    sku: string;
+    name: string;
+    units: number;
+    revenue: number;
+    orders: number;
+  }>;
+  reservation_outcomes: Array<{ status: string; count: number }>;
+  fraud_breakdown: Array<{ risk_level: string; decision: string; count: number }>;
+  failure_categories: Array<{ category: string; status: string; count: number }>;
+}

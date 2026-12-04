@@ -30,6 +30,7 @@ export const queryKeys = {
   orderDetails: (orderId: string) => ["orders", "detail", orderId] as const,
   heldOrders: ["orders", "held"] as const,
   dashboardAnalytics: ["dashboard", "analytics"] as const,
+  analyticsOverview: (days: number) => ["analytics", "overview", days] as const,
   agentsTelemetry: ["agents", "telemetry"] as const,
   auditEvents: (params: Record<string, unknown>) => ["audit", "events", params] as const,
   operationsQueue: ["operations", "queue"] as const,

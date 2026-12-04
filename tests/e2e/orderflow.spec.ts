@@ -68,6 +68,7 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     await detailsBtn.click();
 
     await expect(page.getByText(/Fulfillment State Timeline/i)).toBeVisible();
+    await expect(page.getByText(/Interactive Fulfillment Workflow Canvas/i)).toBeVisible();
     await expect(page.getByText(/Order Line Items/i)).toBeVisible();
     await expect(page.getByText(/Agent Execution Logs/i)).toHaveCount(0);
 
@@ -175,8 +176,8 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     expect(demoRes.ok()).toBeTruthy();
 
     await page.goto("/#/inventory");
-    await expect(page.getByText("KB-MECH-RGB").first()).toBeVisible();
-    await page.getByText("HUB-USBC-8P").first().click();
+    await expect(page.locator("table").getByText("KB-MECH-RGB").first()).toBeVisible();
+    await page.locator("table").getByText("HUB-USBC-8P").first().click();
     await expect(page.getByText(/Reservation Ledger/i)).toBeVisible();
 
     await page.goto("/#/audit-logs");
@@ -192,5 +193,11 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     await page.goto("/#/system-health");
     await expect(page.getByText(/FastAPI API/i)).toBeVisible();
     await expect(page.getByText(/PostgreSQL \/ Primary DB/i)).toBeVisible();
+
+    await page.goto("/#/analytics");
+    await expect(page.getByRole("heading", { name: /Operations & Risk Analytics/i })).toBeVisible();
+
+    await page.goto("/#/fulfillment");
+    await expect(page.getByText(/Fulfillment Center/i).first()).toBeVisible();
   });
 });

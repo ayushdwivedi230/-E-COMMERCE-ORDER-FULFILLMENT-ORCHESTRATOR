@@ -2,47 +2,56 @@ import React from "react";
 
 interface OrderFlowLogoProps {
   compact?: boolean;
+  onDark?: boolean;
 }
 
-export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({ compact = false }) => {
+export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({
+  compact = false,
+  onDark = false,
+}) => {
   return (
     <div className="flex items-center gap-2.5 select-none">
-      <svg
-        width="28"
-        height="28"
-        viewBox="0 0 28 28"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-label="OrderFlow Logo"
-        className="shrink-0"
-      >
-        <rect width="28" height="28" rx="6" fill="var(--accent-primary)" />
-        <path
-          d="M7.5 10.5H15.5M15.5 10.5L13 8M15.5 10.5L13 13"
-          stroke="#FFFFFF"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M20.5 17.5H12.5M12.5 17.5L15 15M12.5 17.5L15 20"
-          stroke="#CBD5E1"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="20" cy="10.5" r="2" fill="#FFFFFF" />
-        <circle cx="8" cy="17.5" r="2" fill="#CBD5E1" />
-      </svg>
-
+      <div className="w-8 h-8 rounded-[8px] bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shrink-0 shadow-sm">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="11" height="6" rx="1.5" fill="white" />
+          <rect x="10" y="14" width="11" height="6" rx="1.5" fill="#99F6E4" />
+          <path
+            d="M14 7H17.5C18.6046 7 19.5 7.89543 19.5 9V11.5"
+            stroke="white"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+          <path
+            d="M10 17H6.5C5.39543 17 4.5 16.1046 4.5 15V12.5"
+            stroke="#99F6E4"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
       {!compact && (
-        <div className="min-w-0 leading-tight">
-          <div className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
+        <div className="flex flex-col leading-none">
+          <span
+            className={`text-[15px] font-semibold tracking-tight ${
+              onDark ? "text-white" : "text-[var(--text-primary)]"
+            }`}
+          >
             OrderFlow
-          </div>
-          <div className="text-[11px] text-[var(--text-secondary)] truncate">
-            Fulfillment Ops
-          </div>
+          </span>
+          <span
+            className={`text-[10px] font-medium tracking-wider uppercase mt-0.5 ${
+              onDark ? "text-blue-200/70" : "text-[var(--text-muted)]"
+            }`}
+          >
+            Command Center
+          </span>
         </div>
       )}
     </div>

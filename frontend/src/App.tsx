@@ -24,9 +24,14 @@ import {
   type NavPage,
 } from "./utils/rbac";
 
-// Route-level lazy loading for split production bundles
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })),
+);
+const CustomerOverviewPage = lazy(() =>
+  import("./pages/CustomerOverviewPage").then((m) => ({ default: m.CustomerOverviewPage })),
+);
+const AnalyticsPage = lazy(() =>
+  import("./pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage })),
 );
 const OrderManagementPage = lazy(() =>
   import("./pages/OrderManagementPage").then((m) => ({ default: m.OrderManagementPage })),
@@ -34,14 +39,23 @@ const OrderManagementPage = lazy(() =>
 const CreateOrderPage = lazy(() =>
   import("./pages/CreateOrderPage").then((m) => ({ default: m.CreateOrderPage })),
 );
+const CatalogPage = lazy(() =>
+  import("./pages/CatalogPage").then((m) => ({ default: m.CatalogPage })),
+);
 const InventoryPage = lazy(() =>
   import("./pages/InventoryPage").then((m) => ({ default: m.InventoryPage })),
+);
+const FulfillmentCenterPage = lazy(() =>
+  import("./pages/FulfillmentCenterPage").then((m) => ({ default: m.FulfillmentCenterPage })),
 );
 const ExceptionsPage = lazy(() =>
   import("./pages/ExceptionsPage").then((m) => ({ default: m.ExceptionsPage })),
 );
 const FraudReviewPage = lazy(() =>
   import("./pages/FraudReviewPage").then((m) => ({ default: m.FraudReviewPage })),
+);
+const CustomersPage = lazy(() =>
+  import("./pages/CustomersPage").then((m) => ({ default: m.CustomersPage })),
 );
 const WorkerQueuePage = lazy(() =>
   import("./pages/WorkerQueuePage").then((m) => ({ default: m.WorkerQueuePage })),
@@ -57,6 +71,12 @@ const AgentMonitoringPage = lazy(() =>
 );
 const SystemHealthPage = lazy(() =>
   import("./pages/SystemHealthPage").then((m) => ({ default: m.SystemHealthPage })),
+);
+const NotificationsPage = lazy(() =>
+  import("./pages/NotificationsPage").then((m) => ({ default: m.NotificationsPage })),
+);
+const ProfileSettingsPage = lazy(() =>
+  import("./pages/ProfileSettingsPage").then((m) => ({ default: m.ProfileSettingsPage })),
 );
 
 function parseRouteFromLocation(role: string | null | undefined): {
@@ -96,14 +116,13 @@ function AppContent() {
   const initial = parseRouteFromLocation(session?.role);
   const [currentPage, setCurrentPage] = useState<NavPage>(initial.page);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(initial.orderId);
-  const [preselectedSku, setPreselectedSku] = useState<string | null>(null);
+  const [preselectedItem, setPreselectedItem] = useState<{ sku: string; qty: number } | null>(null);
   const [viewResetKey, setViewResetKey] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
 
-  // Sync URL hash changes cleanly (preserving query params on filtered tables)
   useEffect(() => {
     const syncRoute = () => {
       const parsed = parseRouteFromLocation(getStoredSession()?.role);
@@ -118,7 +137,6 @@ function AppContent() {
     };
   }, []);
 
-  // Listen for automatic refresh updates or expired sessions
   useEffect(() => {
     const onUpdated = () => setSession(getStoredSession());
     const onExpired = () => {
@@ -138,7 +156,6 @@ function AppContent() {
     };
   }, [pushToast]);
 
-  // Global Ctrl+K / Cmd+K shortcut for Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -165,9 +182,10 @@ function AppContent() {
   ).length;
 
   const handleWsEvent = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ["orders"] }).catch(() => {});
-    qc.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics }).catch(() => {});
-    qc.invalidateQueries({ queryKey: queryKeys.notifications }).catch(() => {});
+    qc.invalidateQueries({ queryKey: ["orders"] }).catch(() => { });
+    qc.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics }).catch(() => { });
+    qc.invalidateQueries({ queryKey: ["analytics"] }).catch(() => { });
+    qc.invalidateQueries({ queryKey: queryKeys.notifications }).catch(() => { });
   }, [qc]);
 
   const { isConnected } = useOrderWebSocket(handleWsEvent);
@@ -184,6 +202,12 @@ function AppContent() {
     }
   };
 
+  const navigateFilteredOrders = (status: string) => {
+    setCurrentPage("orders");
+    setMobileMenuOpen(false);
+    window.location.hash = `#/orders?status=${encodeURIComponent(status)}`;
+  };
+
   const openOrderDetails = (orderId: string) => {
     setSelectedOrderId(orderId);
     setCurrentPage("order-details");
@@ -191,19 +215,16 @@ function AppContent() {
     window.location.hash = `#/order-details?id=${orderId}`;
   };
 
-  const handleCreateWithSku = (sku: string) => {
-    setPreselectedSku(sku);
+  const handleCreateWithSku = (sku: string, qty: number = 1) => {
+    setPreselectedItem({ sku, qty });
     navigate("create-order");
   };
 
-  const resetActiveViews = () => {
-    setViewResetKey((prev) => prev + 1);
-  };
-
+  const resetActiveViews = () => setViewResetKey((prev) => prev + 1);
   const authorizedForCurrentPage = canAccessPage(session?.role, currentPage);
 
   return (
-    <div className="min-h-screen flex bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="min-h-screen flex bg-[var(--bg-app)] text-[var(--text-primary)] overflow-x-hidden">
       <Sidebar
         currentPage={currentPage}
         onNavigate={navigate}
@@ -234,11 +255,14 @@ function AppContent() {
           onDataRefresh={resetActiveViews}
         />
 
-        <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8" key={`${currentPage}-${viewResetKey}`}>
+        <main
+          className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
+          key={`${currentPage}-${viewResetKey}`}
+        >
           <div className="max-w-7xl mx-auto">
             {!authorizedForCurrentPage ? (
-              <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-8 max-w-xl mx-auto mt-8 text-center space-y-4 shadow-[var(--shadow-subtle)]">
-                <div className="w-11 h-11 rounded-[6px] bg-[var(--bg-subtle)] text-[var(--status-warning)] flex items-center justify-center mx-auto">
+              <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-8 max-w-xl mx-auto mt-8 text-center space-y-4 shadow-[var(--shadow-card)]">
+                <div className="w-11 h-11 rounded-[8px] bg-[var(--bg-subtle)] text-[var(--status-warning)] flex items-center justify-center mx-auto">
                   <Lock className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
@@ -273,6 +297,26 @@ function AppContent() {
                     onViewOrder={openOrderDetails}
                     onNavigateToFraud={() => navigate("fraud-review")}
                     onNavigateToExceptions={() => navigate("exceptions")}
+                    onNavigateToAnalytics={() => navigate("analytics")}
+                    onNavigateToInventory={() => navigate("inventory")}
+                    onNavigateToCreate={() => navigate("create-order")}
+                    onRequireAuth={() => setAuthModalOpen(true)}
+                  />
+                )}
+                {currentPage === "customer-overview" && (
+                  <CustomerOverviewPage
+                    customerEmail={session?.email}
+                    customerId={session?.customer_id}
+                    onCreateOrder={() => navigate("create-order")}
+                    onBrowseCatalog={() => navigate("catalog")}
+                    onCreateWithSku={(sku) => handleCreateWithSku(sku, 1)}
+                    onViewOrder={openOrderDetails}
+                    onViewNotifications={() => navigate("notifications")}
+                  />
+                )}
+                {currentPage === "analytics" && (
+                  <AnalyticsPage
+                    onFilterOrders={navigateFilteredOrders}
                     onRequireAuth={() => setAuthModalOpen(true)}
                   />
                 )}
@@ -286,18 +330,32 @@ function AppContent() {
                 )}
                 {currentPage === "create-order" && (
                   <CreateOrderPage
-                    key={preselectedSku || "default-sku"}
-                    initialSku={preselectedSku}
+                    key={preselectedItem ? `${preselectedItem.sku}-${preselectedItem.qty}` : "default-sku"}
+                    initialSku={preselectedItem?.sku}
+                    initialQty={preselectedItem?.qty}
                     userRole={session?.role}
                     userCustomerId={session?.customer_id}
                     onViewOrderDetails={openOrderDetails}
                     onRequireAuth={() => setAuthModalOpen(true)}
                   />
                 )}
+                {currentPage === "catalog" && (
+                  <CatalogPage
+                    onAddToOrder={handleCreateWithSku}
+                    userRole={session?.role}
+                  />
+                )}
                 {currentPage === "inventory" && (
                   <InventoryPage
-                    onCreateWithSku={handleCreateWithSku}
+                    onCreateWithSku={(sku) => handleCreateWithSku(sku, 1)}
                     onViewOrder={openOrderDetails}
+                    userRole={session?.role}
+                  />
+                )}
+                {currentPage === "fulfillment" && (
+                  <FulfillmentCenterPage
+                    onViewOrder={openOrderDetails}
+                    onRequireAuth={() => setAuthModalOpen(true)}
                     userRole={session?.role}
                   />
                 )}
@@ -312,6 +370,12 @@ function AppContent() {
                 {currentPage === "fraud-review" && (
                   <FraudReviewPage
                     onViewOrderDetails={openOrderDetails}
+                    onRequireAuth={() => setAuthModalOpen(true)}
+                  />
+                )}
+                {currentPage === "customers" && (
+                  <CustomersPage
+                    onViewOrder={openOrderDetails}
                     onRequireAuth={() => setAuthModalOpen(true)}
                   />
                 )}
@@ -349,6 +413,28 @@ function AppContent() {
                     userRole={session?.role}
                   />
                 )}
+                {currentPage === "notifications" && (
+                  <NotificationsPage
+                    onViewOrder={openOrderDetails}
+                    onRequireAuth={() => setAuthModalOpen(true)}
+                    userRole={session?.role}
+                  />
+                )}
+                {(currentPage === "profile" || currentPage === "settings") && (
+                  <ProfileSettingsPage
+                    mode={currentPage}
+                    session={session}
+                    onSessionChange={() => {
+                      const next = getStoredSession();
+                      setSession(next);
+                      if (!canAccessPage(next?.role, currentPage)) {
+                        navigate(getDefaultPageForRole(next?.role));
+                      }
+                      resetActiveViews();
+                    }}
+                    onOpenAuth={() => setAuthModalOpen(true)}
+                  />
+                )}
               </Suspense>
             )}
           </div>
@@ -370,11 +456,10 @@ function AppContent() {
               key={id}
               type="button"
               onClick={() => navigate(id)}
-              className={`w-full px-3 py-2 rounded-[6px] text-left text-[13px] font-medium cursor-pointer ${
-                currentPage === id
+              className={`w-full px-3 py-2 rounded-[6px] text-left text-[13px] font-medium cursor-pointer ${currentPage === id
                   ? "bg-[var(--accent-tint)] text-[var(--accent-primary)] font-semibold"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-              }`}
+                }`}
             >
               {PAGE_META[id].title}
             </button>
@@ -388,7 +473,7 @@ function AppContent() {
         userRole={session?.role}
         onNavigate={navigate}
         onOpenOrder={openOrderDetails}
-        onCreateWithSku={handleCreateWithSku}
+        onCreateWithSku={(sku) => handleCreateWithSku(sku, 1)}
       />
 
       <AuthDialog
@@ -396,7 +481,7 @@ function AppContent() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(newSess) => {
           setSession(getStoredSession());
-          qc.invalidateQueries().catch(() => {});
+          qc.invalidateQueries().catch(() => { });
           if (!canAccessPage(newSess.role, currentPage)) {
             navigate(getDefaultPageForRole(newSess.role));
           }

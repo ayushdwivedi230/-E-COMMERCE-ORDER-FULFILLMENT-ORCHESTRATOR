@@ -68,15 +68,32 @@ sequenceDiagram
 
 ---
 
-## Screenshots
+## Visual Fulfillment Command Center (Phase 7)
 
-| Operations Dashboard | Create Order & Live Pipeline | Fraud Review & Compensation |
-|---|---|---|
-| ![Dashboard](docs/screenshots/01_dashboard.png) | ![Create Order](docs/screenshots/02_create_order.png) | ![Fraud Review](docs/screenshots/05_fraud_review.png) |
+OrderFlow pairs its event-driven fulfillment backend with a role-aware **Visual Fulfillment Command Center** built in **React 19**, **TypeScript**, **Tailwind CSS**, **Recharts**, and **React Flow (`@xyflow/react`)**:
 
-| Order Management & Audit Trail | Agent Telemetry | Held Order Inspection |
+- **Interactive Workflow Canvas (`FulfillmentCanvas`):** Driven directly by persisted `order_events`, `agent_logs`, `fraud_reviews`, and `shipment` records — rendering executed stage paths, fraud-hold branches, retry/recovery branches, clickable stage inspectors, and role-appropriate granularity (`customer` milestone view vs `admin`/`fraud_auditor` telemetry view).
+- **Role-Specific Workspaces & RBAC:** Midnight navy navigation (`admin`, `fraud_auditor`, and `customer` scopes) enforced at both UI guards and FastAPI RBAC endpoints:
+  - **Admin / Operator:** Command Center Overview (`/#/dashboard`), dedicated Operations & Risk Analytics (`/#/analytics`, `/api/analytics/overview`, CSV export), Fulfillment Center Kanban/Table (`/#/fulfillment`), Visual Warehouse Inventory & Reservation Drawer (`/#/inventory`), Fraud Intelligence (`/#/fraud-review`), Customers Directory (`/#/customers`), Worker & Outbox (`/#/worker-queue`), Audit Explorer (`/#/audit-logs`), Agent Telemetry (`/#/agents`), and Operational Relationship Inspector (`/#/system-health`).
+  - **Fraud Auditor:** Focused Risk & Audit workspace with Fraud Intelligence Queue, Audit Trail, Exceptions, Analytics, and Read-Only Order Inspection.
+  - **Customer Storefront:** Overview (`/#/customer-overview`), Visual Hardware Catalog (`/#/catalog`), Guided 5-Step Create Order Wizard (`/#/create-order`), My Orders, Live Order Fulfillment Canvas, Notifications Center (`/#/notifications`), and Profile Settings (`/#/settings`).
+- **Accessibility & Craft:** Custom logistics & category SVG illustrations (`LogisticsIllustrations.tsx`), light/dark semantic palette, `Ctrl/Cmd+K` Command Palette, and global `@media (prefers-reduced-motion: reduce)` support.
+
+### Screenshots
+
+| Command Center & Workflow Canvas | Operations & Risk Analytics | Fulfillment Center Kanban |
 |---|---|---|
-| ![Orders](docs/screenshots/03_order_management.png) | ![Agents](docs/screenshots/04_agent_monitoring.png) | ![Held Order](docs/screenshots/07_order_details_held.png) |
+| ![Dashboard](docs/screenshots/01_dashboard.png) | ![Analytics](docs/screenshots/11_analytics.png) | ![Fulfillment Center](docs/screenshots/13_fulfillment_board.png) |
+
+| Guided 5-Step Order Wizard | Visual Hardware Catalog | Fraud Intelligence Console |
+|---|---|---|
+| ![Create Order](docs/screenshots/02_create_order.png) | ![Catalog](docs/screenshots/12_catalog.png) | ![Fraud Review](docs/screenshots/07_fraud_review.png) |
+
+| Order Lifecycle & Canvas | Customer Storefront Overview | Inventory Reservation Drawer |
+|---|---|---|
+| ![Order Details](docs/screenshots/08_order_details.png) | ![Customer Overview](docs/screenshots/14_customer_overview.png) | ![Inventory Drawer](docs/screenshots/04_inventory_drawer.png) |
+
+> See [`PHASE7_REPORT.md`](PHASE7_REPORT.md) for the complete architecture walkthrough, Web Vitals measurements, responsive viewport matrix, and verification summary.
 
 ---
 
@@ -154,6 +171,7 @@ Full OpenAPI-generated reference: **[`docs/API.md`](docs/API.md)**
 | `/api/fraud-review/queue` | `GET` | `fraud_auditor`, `admin` | Held fraud orders + risk breakdowns |
 | `/api/fraud-review/{order_id}/approve` | `POST` | `fraud_auditor`, `admin` | Safely re-reserves stock and resumes Pricing → Dispatch |
 | `/api/fraud-review/{order_id}/reject` | `POST` | `fraud_auditor`, `admin` | Marks `REJECTED_FRAUD`, releases stock, enqueues outbox event |
+| `/api/analytics/overview` | `GET` | `fraud_auditor`, `admin` | Real SQL aggregations (`summary`, `daily_trends`, `stage_durations`, top SKUs, latency & failure buckets) |
 | `/health`, `/ready`, `/metrics` | `GET` | Public | Liveness, DB+Redis readiness, Prometheus metrics |
 
 Seeded local accounts (`seed_data.py`): `admin@orderflow.local` (`AdminPassword123!`), `auditor@orderflow.local` (`AuditorPassword123!`), `customer@orderflow.local` (`CustomerPassword123!`).
@@ -181,11 +199,11 @@ Seeded local accounts (`seed_data.py`): `admin@orderflow.local` (`AdminPassword1
 
 ## Testing, Benchmarks & Further Reading
 
-- **Backend Tests (`380 passed`, `83.17%` coverage):** `pytest backend/tests -v --cov=backend/app --cov-fail-under=80`
+- **Backend Tests (`384 passed, 1 skipped` locally; Postgres concurrency test runs in CI):** `pytest backend/tests -q` (CI runs `--cov=backend/app --cov-fail-under=80`)
 - **LLM Safety Evals (`37` cases):** `pytest backend/tests/evals -v`
 - **PostgreSQL 50-Thread Contention:** `TEST_DATABASE_URL=postgresql://... pytest backend/tests/integrity/test_concurrency_postgres.py -m concurrency`
-- **Frontend Unit Tests:** `cd frontend && npm test`
-- **Playwright E2E (Docker Compose):** `cd tests/e2e && npx playwright test`
+- **Frontend Unit Tests (`12 passed`):** `cd frontend && npm test`
+- **Playwright E2E (`3 passed`):** `cd tests/e2e && npx playwright test`
 - **Load Benchmark & Measured Numbers:** [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) (`python scripts/run_load_benchmark.py --requests 100 --concurrency 4`)
 - **Operations & Architecture Docs:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · [`docs/RUNBOOK.md`](docs/RUNBOOK.md) · [`docs/PROJECT_SUMMARY.md`](docs/PROJECT_SUMMARY.md) · [`docs/REPO_SETUP.md`](docs/REPO_SETUP.md)
 

@@ -1,5 +1,6 @@
 import type {
   AgentsTelemetryResponse,
+  AnalyticsOverviewResponse,
   AppNotification,
   AsyncOrderAccepted,
   AuditEventRecord,
@@ -532,6 +533,17 @@ export async function fetchDashboardAnalytics(
   const res = await apiRequest(`${API_BASE}/dashboard/analytics`, {
     signal,
     fallbackError: "Failed to load dashboard analytics",
+  });
+  return res.json();
+}
+
+export async function fetchAnalyticsOverview(
+  days: number = 30,
+  signal?: AbortSignal,
+): Promise<AnalyticsOverviewResponse> {
+  const res = await apiRequest(`${API_BASE}/analytics/overview?days=${days}`, {
+    signal,
+    fallbackError: "Failed to load aggregated analytics",
   });
   return res.json();
 }

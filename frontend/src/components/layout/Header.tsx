@@ -162,16 +162,16 @@ export const Header: React.FC<HeaderProps> = ({
     <>
       <header className="h-14 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-default)] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
         {/* Left: Mobile Menu + Breadcrumb + Quick Order Jump */}
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
-          <div className="md:hidden">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="md:hidden shrink-0">
             <IconButton label="Open navigation" onClick={onOpenMobileMenu}>
               <Menu className="w-4 h-4" />
             </IconButton>
           </div>
-          <div className="hidden lg:flex items-center gap-2 text-[13px] shrink-0">
-            <span className="text-[var(--text-muted)]">OrderFlow</span>
-            <span className="text-[var(--text-muted)]">/</span>
-            <span className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
+          <div className="hidden lg:flex items-center gap-2 text-[13px] min-w-0">
+            <span className="text-[var(--text-muted)] shrink-0">OrderFlow</span>
+            <span className="text-[var(--text-muted)] shrink-0">/</span>
+            <span className="font-semibold text-[var(--text-primary)] truncate max-w-[180px]">
               {PAGE_META[currentPage]?.title || currentPage}
             </span>
           </div>
@@ -180,7 +180,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {session && (
-            <div className="w-44 xl:w-52 hidden xl:block ml-1">
+            <div className="w-40 xl:w-44 hidden xl:block ml-1 shrink-0">
               <SearchField
                 value={quickOrderQuery}
                 onChange={setQuickOrderQuery}
@@ -194,9 +194,9 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={onOpenCommandPalette}
             title="Open Command Palette (Ctrl+K)"
-            className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <span className="hidden xl:inline">Quick jump...</span>
+            <span className="hidden 2xl:inline">Quick jump...</span>
             <span className="inline-flex items-center gap-0.5 font-mono text-[10px] px-1 py-0.5 rounded-[4px] bg-[var(--bg-surface)] border border-[var(--border-default)]">
               <Command className="w-2.5 h-2.5" />K
             </span>
@@ -204,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Right: Contextual Actions, Notifications, Theme & Account */}
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {canAccessPage(session?.role, "create-order") && currentPage !== "create-order" && (
             <span className="hidden sm:inline-flex">
               <Button
@@ -340,8 +340,8 @@ export const Header: React.FC<HeaderProps> = ({
               trigger={
                 <Button variant="secondary" size="sm" rightIcon={<ChevronDown className="w-3.5 h-3.5" />}>
                   <UserCheck className="w-3.5 h-3.5 text-[var(--status-success)]" />
-                  <span className="hidden sm:inline max-w-[120px] truncate">{session.email}</span>
-                  <span className="hidden sm:inline-flex">
+                  <span className="hidden lg:inline max-w-[120px] truncate">{session.email}</span>
+                  <span className="hidden xl:inline-flex">
                     <Badge tone="accent" mono>
                       {session.role}
                     </Badge>

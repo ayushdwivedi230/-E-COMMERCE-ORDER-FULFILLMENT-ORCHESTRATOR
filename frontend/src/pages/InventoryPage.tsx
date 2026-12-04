@@ -1,8 +1,19 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Boxes, PackagePlus, RefreshCw } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { fetchProductReservations, fetchProducts, restockProduct } from "../api";
 import { queryKeys } from "../api/queryClient";
+import { InventoryShelvesIllustration } from "../components/illustrations/LogisticsIllustrations";
 import type { Product } from "../types";
 import {
   Badge,
@@ -93,9 +104,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
   const categories = useMemo(() => {
     const set = new Set<string>();
-    for (const p of allCatalog) {
-      if (p.category) set.add(p.category);
-    }
+    for (const p of allCatalog) if (p.category) set.add(p.category);
     return Array.from(set).sort();
   }, [allCatalog]);
 
@@ -143,8 +152,19 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
     [products, page],
   );
 
+  const utilizationData = useMemo(
+    () =>
+      allCatalog.map((p) => ({
+        sku: p.sku,
+        available: p.stock_quantity,
+        reserved: p.reserved_quantity ?? 0,
+      })),
+    [allCatalog],
+  );
+
   const totalAvailable = allCatalog.reduce((acc, p) => acc + p.stock_quantity, 0);
   const totalReserved = allCatalog.reduce((acc, p) => acc + (p.reserved_quantity ?? 0), 0);
+  const totalOnHand = totalAvailable + totalReserved;
   const lowOrOutCount = allCatalog.filter(
     (p) => (p.stock_status || (p.stock_quantity <= 10 ? "LOW_STOCK" : "IN_STOCK")) !== "IN_STOCK",
   ).length;
@@ -163,9 +183,26 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       ),
     },
     {
-      key: "category",
-      header: "Category",
-      render: (p) => <Badge tone="neutral">{p.category || "General"}</Badge>,
+      key: "capacity",
+      header: "Stock Allocation Bar",
+      render: (p) => {
+        const avail = p.stock_quantity;
+        const rsv = p.reserved_quantity ?? 0;
+        const denom = Math.max(avail + rsv, 30);
+        const availPct = Math.round((avail / denom) * 100);
+        const rsvPct = Math.round((rsv / denom) * 100);
+        return (
+          <div className="w-36 space-y-1">
+            <div className="h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden flex">
+              <div className="bg-emerald-500 h-full" style={{ width: `${availPct}%` }} />
+              <div className="bg-blue-500 h-full" style={{ width: `${rsvPct}%` }} />
+            </div>
+            <div className="text-[10px] font-mono text-[var(--text-muted)]">
+              {avail} avail · {rsv} rsv
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: "price",
@@ -176,31 +213,11 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       ),
     },
     {
-      key: "available",
-      header: "Available",
-      align: "right",
-      render: (p) => (
-        <span className="font-mono tabular-nums font-semibold text-[var(--text-primary)]">
-          {p.stock_quantity}
-        </span>
-      ),
-    },
-    {
-      key: "reserved",
-      header: "Reserved",
-      align: "right",
-      render: (p) => (
-        <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-          {p.reserved_quantity ?? 0}
-        </span>
-      ),
-    },
-    {
       key: "on_hand",
       header: "On-Hand",
       align: "right",
       render: (p) => (
-        <span className="font-mono tabular-nums text-[var(--text-muted)]">
+        <span className="font-mono tabular-nums text-[var(--text-primary)] font-semibold">
           {p.on_hand_quantity ?? p.stock_quantity + (p.reserved_quantity ?? 0)}
         </span>
       ),
@@ -240,10 +257,10 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 animate-page-enter">
       <PageHeader
-        title="Inventory Ledger"
-        description="Atomic SKU inventory tracking: Available Stock (immediately reservable), Reserved Stock (active holds), and On-Hand Total (Available + Reserved)."
+        title="Visual Warehouse Inventory"
+        description="On-hand inventory = Available Stock + Active Reserved Holds. Click any SKU row or bar block to inspect active locks and replenishment."
         actions={
           <Button
             variant="secondary"
@@ -258,7 +275,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard label="Catalog SKUs" value={allCatalog.length} sublabel="Active fulfillment items" />
+        <MetricCard label="On-Hand Total" value={totalOnHand} sublabel={`${allCatalog.length} catalog SKUs`} />
         <MetricCard
           label="Available Units"
           value={totalAvailable}
@@ -279,8 +296,34 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
         />
       </div>
 
+      {/* Stock Utilization Stacked Chart */}
+      {allCatalog.length > 0 && (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-5 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-4 mb-3">
+            <SectionHeader
+              title="Warehouse Stock Utilization by SKU"
+              description="Real Available vs Reserved units per SKU (stacked = On-Hand)."
+            />
+            <InventoryShelvesIllustration className="w-20 h-12 shrink-0 hidden sm:block" />
+          </div>
+          <div className="h-52">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={utilizationData} margin={{ top: 6, right: 12, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--border-default)" vertical={false} />
+                <XAxis dataKey="sku" tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "var(--text-secondary)" }} />
+                <Tooltip />
+                <Legend wrapperStyle={{ fontSize: "12px" }} />
+                <Bar dataKey="available" name="Available" stackId="a" fill="#059669" />
+                <Bar dataKey="reserved" name="Reserved Holds" stackId="a" fill="#2563EB" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+
       {/* Filters */}
-      <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 flex flex-wrap items-end gap-3 shadow-[var(--shadow-subtle)]">
+      <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-4 flex flex-wrap items-end gap-3 shadow-[var(--shadow-subtle)]">
         <div className="w-full sm:w-64">
           <SearchField
             value={searchInput}
@@ -361,7 +404,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
             total={products.length}
             limit={PAGE_SIZE}
             offset={page * PAGE_SIZE}
-            onPageChange={(nextOffset) => setPage(Math.floor(nextOffset / PAGE_SIZE))}
+            onPageChange={setPage}
           />
         </div>
       )}
@@ -402,25 +445,24 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
               )}
             </div>
 
-            {/* True Stock Breakdown */}
             <div className="grid grid-cols-3 gap-2.5 text-center">
-              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+              <div className="border border-[var(--border-default)] rounded-[8px] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                   Available
                 </div>
-                <div className="text-[18px] font-mono font-semibold tabular-nums text-[var(--status-success)] mt-0.5">
+                <div className="text-[18px] font-mono font-semibold tabular-nums text-emerald-600 mt-0.5">
                   {selectedProduct.stock_quantity}
                 </div>
               </div>
-              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+              <div className="border border-[var(--border-default)] rounded-[8px] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                   Reserved
                 </div>
-                <div className="text-[18px] font-mono font-semibold tabular-nums text-[var(--accent-primary)] mt-0.5">
+                <div className="text-[18px] font-mono font-semibold tabular-nums text-blue-600 mt-0.5">
                   {selectedProduct.reserved_quantity ?? 0}
                 </div>
               </div>
-              <div className="border border-[var(--border-default)] rounded-[6px] p-2.5">
+              <div className="border border-[var(--border-default)] rounded-[8px] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                   On-Hand
                 </div>
@@ -431,9 +473,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
               </div>
             </div>
 
-            {/* Admin-Only Bounded Replenishment */}
             {isAdmin && (
-              <div className="border border-[var(--border-default)] rounded-[6px] p-3.5 bg-[var(--bg-hover)] space-y-3">
+              <div className="border border-[var(--border-default)] rounded-[8px] p-3.5 bg-[var(--bg-hover)] space-y-3">
                 <SectionHeader
                   title="Authorized Replenishment"
                   description="Atomically add stock with a mandatory audit rationale (1–10,000 units)."
@@ -469,7 +510,6 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
               </div>
             )}
 
-            {/* Reservation History (Staff Only) */}
             {canInspectReservations && (
               <div className="space-y-2.5">
                 <SectionHeader
@@ -488,7 +528,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                     description="No inventory holds have been created for this SKU yet."
                   />
                 ) : (
-                  <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+                  <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[8px]">
                     {reservationsData.reservations.map((r) => (
                       <div key={r.id} className="p-3 text-[12px] space-y-1">
                         <div className="flex items-center justify-between gap-2">
@@ -500,7 +540,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                                 onViewOrder(r.order_id);
                               }
                             }}
-                            className="font-mono font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                            className="font-mono font-semibold text-blue-600 hover:underline cursor-pointer"
                           >
                             {r.order_id}
                           </button>
@@ -517,11 +557,6 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                             {r.created_at ? new Date(r.created_at).toLocaleString() : "—"}
                           </span>
                         </div>
-                        {r.expires_at && r.status === "RESERVED" && (
-                          <div className="text-[11px] font-mono text-[var(--status-warning)]">
-                            Expires: {new Date(r.expires_at).toLocaleString()}
-                          </div>
-                        )}
                       </div>
                     ))}
                   </div>

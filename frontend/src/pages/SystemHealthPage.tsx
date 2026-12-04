@@ -5,8 +5,10 @@ import {
   ApiError,
   ROOT_BASE,
   cleanupExpiredReservations,
+  fetchAuditEvents,
   fetchExecutionRunLogs,
   fetchOperationsHealthSummary,
+  fetchOrderDetails,
 } from "../api";
 import { queryKeys } from "../api/queryClient";
 import {
@@ -17,6 +19,7 @@ import {
   ErrorState,
   MetricCard,
   PageHeader,
+  SearchField,
   SectionHeader,
   Skeleton,
   StatusBadge,
@@ -38,6 +41,8 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
   const qc = useQueryClient();
   const isAdmin = userRole === "admin";
   const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [inspectInput, setInspectInput] = useState("");
+  const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
 
   const {
     data: healthSummary,
@@ -55,6 +60,20 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
     queryKey: queryKeys.runLogs(20),
     queryFn: ({ signal }) => fetchExecutionRunLogs(20, signal),
     enabled: Boolean(healthSummary),
+  });
+
+  const activeInspectId = inspectedOrderId || runLogs[0]?.order_id || null;
+
+  const { data: inspectedOrder } = useQuery({
+    queryKey: queryKeys.orderDetails(activeInspectId || "__none__"),
+    queryFn: ({ signal }) => fetchOrderDetails(activeInspectId!, signal),
+    enabled: Boolean(activeInspectId),
+  });
+
+  const { data: inspectedAudit } = useQuery({
+    queryKey: queryKeys.auditEvents({ inspector: activeInspectId }),
+    queryFn: ({ signal }) => fetchAuditEvents({ order_id: activeInspectId!, limit: 20, signal }),
+    enabled: Boolean(activeInspectId),
   });
 
   const cleanupMutation = useMutation({
@@ -200,6 +219,64 @@ export const SystemHealthPage: React.FC<SystemHealthPageProps> = ({
               value={healthSummary.metrics.pending_outbox}
               tone={healthSummary.metrics.pending_outbox > 0 ? "warning" : "default"}
             />
+          </div>
+
+          {/* Interactive Order Execution Relationship Inspector */}
+          <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-5 shadow-[var(--shadow-card)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SectionHeader
+                title="Order Execution Relationship Inspector"
+                description="Trace a single Order across state transitions, correlation IDs, outbox events, and agent logs."
+              />
+              <div className="w-64">
+                <SearchField
+                  value={inspectInput}
+                  onChange={setInspectInput}
+                  onSubmit={() => {
+                    if (inspectInput.trim()) setInspectedOrderId(inspectInput.trim().toUpperCase());
+                  }}
+                  placeholder="Trace order ID (ORD-...)"
+                />
+              </div>
+            </div>
+
+            {inspectedOrder ? (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-[12px]">
+                <div className="p-3.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-hover)] space-y-1.5">
+                  <div className="font-semibold text-[var(--text-primary)] flex items-center justify-between">
+                    <span className="font-mono">{inspectedOrder.order_id}</span>
+                    <StatusBadge status={inspectedOrder.status} />
+                  </div>
+                  <div>Customer: <span className="font-mono">{inspectedOrder.customer_id}</span></div>
+                  <div>Retries: <span className="font-mono">{inspectedOrder.retry_count ?? 0}</span></div>
+                  <div>Items: <span className="font-mono">{inspectedOrder.items.map((i) => `${i.sku}×${i.quantity}`).join(", ")}</span></div>
+                </div>
+                <div className="p-3.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-hover)] space-y-1.5">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    State Transitions ({inspectedOrder.events?.length ?? 0})
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(inspectedOrder.events || []).map((e) => (
+                      <StatusBadge key={e.id} status={e.to_status} />
+                    ))}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-hover)] space-y-1.5">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    Correlated Audit &amp; Outbox Events ({inspectedAudit?.total ?? 0})
+                  </div>
+                  {(inspectedAudit?.items || []).slice(0, 3).map((a) => (
+                    <div key={a.id} className="font-mono text-[11px] truncate text-[var(--text-secondary)]">
+                      {a.event_type} · {a.correlation_id} → {a.to_status}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="text-[12px] text-[var(--text-secondary)]">
+                Enter an Order ID above to trace its cross-table operational links.
+              </div>
+            )}
           </div>
 
           {/* Persisted Execution Run Summaries */}

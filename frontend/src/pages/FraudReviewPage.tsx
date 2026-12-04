@@ -13,11 +13,13 @@ import {
   ApiError,
   fetchAuditEvents,
   fetchCustomerMemory,
+  fetchDashboardAnalytics,
   fetchHeldOrders,
   overrideHeldOrder,
   rejectHeldOrder,
 } from "../api";
 import { queryKeys } from "../api/queryClient";
+import { FraudProtectionIllustration } from "../components/illustrations/LogisticsIllustrations";
 import {
   Badge,
   Button,
@@ -108,6 +110,12 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
     enabled: tab === "history",
   });
 
+  const { data: riskAnalytics } = useQuery({
+    queryKey: queryKeys.dashboardAnalytics,
+    queryFn: ({ signal }) => fetchDashboardAnalytics(signal),
+    staleTime: 30_000,
+  });
+
   const fraudDecisionEvents = useMemo(() => {
     if (!reviewHistory?.items) return [];
     return reviewHistory.items.filter(
@@ -187,8 +195,8 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
     error instanceof ApiError
       ? error.status === 401 || error.status === 403
       : error instanceof Error &&
-        (error.message.toLowerCase().includes("authentication") ||
-          error.message.toLowerCase().includes("access denied"));
+      (error.message.toLowerCase().includes("authentication") ||
+        error.message.toLowerCase().includes("access denied"));
 
   const isBusy = approveMutation.isPending || rejectMutation.isPending;
 
@@ -227,11 +235,10 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
 
       {statusMessage && (
         <div
-          className={`px-4 py-3 rounded-[6px] border text-[13px] flex items-center justify-between ${
-            statusMessage.type === "success"
+          className={`px-4 py-3 rounded-[6px] border text-[13px] flex items-center justify-between ${statusMessage.type === "success"
               ? "bg-[var(--status-success-bg)] border-[var(--status-success-border)] text-[var(--status-success)]"
               : "bg-[var(--status-error-bg)] border-[var(--status-error-border)] text-[var(--status-error)]"
-          }`}
+            }`}
         >
           <span>{statusMessage.text}</span>
         </div>
@@ -312,235 +319,279 @@ export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
       ) : isLoading ? (
         <Skeleton className="h-64 w-full" />
       ) : fraudQueue.length === 0 && !queueFilter ? (
-        <EmptyState
-          title="Escalation queue is clear"
-          description="No orders are currently held for fraud compliance review."
-        />
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-10 text-center space-y-3 shadow-[var(--shadow-card)]">
+          <FraudProtectionIllustration className="w-20 h-20 mx-auto" />
+          <div className="text-[15px] font-semibold text-[var(--text-primary)]">
+            Escalation Queue Is Clear
+          </div>
+          <p className="text-[13px] text-[var(--text-secondary)] max-w-md mx-auto">
+            Zero orders currently exceed deterministic fraud risk thresholds.
+          </p>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left Queue Panel */}
-          <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] overflow-hidden shadow-[var(--shadow-subtle)]">
-            <div className="p-3 border-b border-[var(--border-default)] bg-[var(--bg-hover)] space-y-2">
-              <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center justify-between">
-                <span>Held Orders Queue ({fraudQueue.length})</span>
+        <div className="space-y-4">
+          {riskAnalytics && (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-4 shadow-[var(--shadow-subtle)] grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
+              <div className="flex items-center gap-3">
+                <FraudProtectionIllustration className="w-11 h-11 shrink-0" />
+                <div>
+                  <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+                    Evaluated Orders
+                  </div>
+                  <div className="text-[18px] font-mono font-semibold tabular-nums">
+                    {riskAnalytics.fraud_stats.total_evaluated}
+                  </div>
+                </div>
               </div>
-              <SearchField
-                value={queueFilter}
-                onChange={setQueueFilter}
-                onSubmit={() => {}}
-                placeholder="Filter by order or customer..."
-              />
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">Escalation Rate</div>
+                <div className="text-[18px] font-mono font-semibold text-amber-600 tabular-nums">
+                  {riskAnalytics.fraud_stats.escalation_rate}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">High / Med / Low</div>
+                <div className="text-[13px] font-mono font-semibold tabular-nums mt-0.5">
+                  <span className="text-red-600">{riskAnalytics.fraud_stats.high_risk_count}H</span>
+                  {" · "}
+                  <span className="text-amber-600">{riskAnalytics.fraud_stats.medium_risk_count}M</span>
+                  {" · "}
+                  <span className="text-emerald-600">{riskAnalytics.fraud_stats.low_risk_count}L</span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">Mean Fraud Score</div>
+                <div className="text-[18px] font-mono font-semibold tabular-nums">
+                  {riskAnalytics.fraud_stats.average_fraud_score} / 100
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Queue Panel */}
+            <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] overflow-hidden shadow-[var(--shadow-subtle)]">
+              <div className="p-3 border-b border-[var(--border-default)] bg-[var(--bg-hover)] space-y-2">
+                <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center justify-between">
+                  <span>Held Orders Queue ({fraudQueue.length})</span>
+                </div>
+                <SearchField
+                  value={queueFilter}
+                  onChange={setQueueFilter}
+                  onSubmit={() => { }}
+                  placeholder="Filter by order or customer..."
+                />
+              </div>
+
+              {fraudQueue.length === 0 ? (
+                <div className="p-5 text-center text-[12px] text-[var(--text-secondary)]">
+                  No queued holds match &ldquo;{queueFilter}&rdquo;.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-default)] max-h-[600px] overflow-y-auto">
+                  {fraudQueue.map((order) => {
+                    const isSelected = order.order_id === effectiveSelectedId;
+                    return (
+                      <button
+                        key={order.order_id}
+                        type="button"
+                        onClick={() => setSelectedOrderId(order.order_id)}
+                        className={`w-full text-left p-3.5 transition-colors cursor-pointer ${isSelected
+                            ? "bg-[var(--accent-tint)] border-l-2 border-l-[var(--accent-primary)]"
+                            : "hover:bg-[var(--bg-hover)]"
+                          }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                            {order.order_id}
+                          </span>
+                          <Badge tone="error" mono>
+                            {order.fraud_score}/100
+                          </Badge>
+                        </div>
+                        <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)] mt-1">
+                          <span className="truncate">{order.customer_name || order.customer_id}</span>
+                          <span className="font-mono text-[12px] tabular-nums">
+                            ${Number(order.total_amount || 0).toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                          {order.hold_reason || "Escalated for compliance review"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {fraudQueue.length === 0 ? (
-              <div className="p-5 text-center text-[12px] text-[var(--text-secondary)]">
-                No queued holds match &ldquo;{queueFilter}&rdquo;.
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-default)] max-h-[600px] overflow-y-auto">
-                {fraudQueue.map((order) => {
-                  const isSelected = order.order_id === effectiveSelectedId;
-                  return (
-                    <button
-                      key={order.order_id}
-                      type="button"
-                      onClick={() => setSelectedOrderId(order.order_id)}
-                      className={`w-full text-left p-3.5 transition-colors cursor-pointer ${
-                        isSelected
-                          ? "bg-[var(--accent-tint)] border-l-2 border-l-[var(--accent-primary)]"
-                          : "hover:bg-[var(--bg-hover)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                          {order.order_id}
+            {/* Center / Right Evidence & Decision Console */}
+            <div className="lg:col-span-8">
+              {selectedOrder ? (
+                <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border-default)]">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[16px] font-semibold font-mono text-[var(--text-primary)]">
+                          {selectedOrder.order_id}
+                        </h2>
+                        <StatusBadge status={selectedOrder.status} />
+                      </div>
+                      <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                        Customer: {selectedOrder.customer_name || "Unknown"} ({selectedOrder.customer_id}) · Value{" "}
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          ${Number(selectedOrder.total_amount || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                    {onViewOrderDetails && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                        onClick={() => onViewOrderDetails(selectedOrder.order_id)}
+                      >
+                        View Order Details
+                      </Button>
+                    )}
+                  </div>
+
+                  {/* Risk Metrics Strip */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Deterministic Score
+                      </div>
+                      <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--status-error)] mt-1">
+                        {selectedOrder.fraud_score} / 100
+                      </div>
+                    </div>
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Rule Tier
+                      </div>
+                      <div className="text-[14px] font-semibold text-[var(--text-primary)] mt-1.5">
+                        {activeReview?.risk_level || "HIGH"} — Held for Review
+                      </div>
+                    </div>
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Customer Chargebacks / Risk
+                      </div>
+                      <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--text-primary)] mt-1">
+                        {customerStats ? `${customerStats.suspicious_orders} / ${customerStats.total_orders}` : "—"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Authoritative Deterministic Evidence vs Non-Authoritative AI Summary */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="border border-[var(--status-error-border)] bg-[var(--status-error-bg)] rounded-[6px] p-3.5 text-[13px]">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-error)]">
+                          <ShieldAlert className="w-4 h-4" />
+                          Deterministic Risk Evidence
                         </span>
                         <Badge tone="error" mono>
-                          {order.fraud_score}/100
+                          AUTHORITATIVE
                         </Badge>
                       </div>
-                      <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)] mt-1">
-                        <span className="truncate">{order.customer_name || order.customer_id}</span>
-                        <span className="font-mono text-[12px] tabular-nums">
-                          ${Number(order.total_amount || 0).toFixed(2)}
+                      <p className="text-[var(--text-primary)] text-[12px] leading-relaxed">
+                        {selectedOrder.hold_reason || "Fraud risk threshold exceeded."}
+                      </p>
+                    </div>
+
+                    <div className="border border-[var(--border-default)] bg-[var(--bg-hover)] rounded-[6px] p-3.5 text-[13px]">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                          <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+                          AI-Assisted Context Summary
                         </span>
+                        <Badge tone="neutral" mono>
+                          ADVISORY ONLY
+                        </Badge>
                       </div>
-                      <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
-                        {order.hold_reason || "Escalated for compliance review"}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Center / Right Evidence & Decision Console */}
-          <div className="lg:col-span-8">
-            {selectedOrder ? (
-              <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border-default)]">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-[16px] font-semibold font-mono text-[var(--text-primary)]">
-                        {selectedOrder.order_id}
-                      </h2>
-                      <StatusBadge status={selectedOrder.status} />
+                      <p className="text-[var(--text-secondary)] text-[12px] leading-relaxed">
+                        {activeReview?.ai_explanation ||
+                          "No supplemental AI narrative attached to this hold. Rely on deterministic factors and customer history above."}
+                      </p>
                     </div>
-                    <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-                      Customer: {selectedOrder.customer_name || "Unknown"} ({selectedOrder.customer_id}) · Value{" "}
-                      <span className="font-mono font-semibold text-[var(--text-primary)]">
-                        ${Number(selectedOrder.total_amount || 0).toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                  {onViewOrderDetails && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-                      onClick={() => onViewOrderDetails(selectedOrder.order_id)}
-                    >
-                      View Order Details
-                    </Button>
-                  )}
-                </div>
-
-                {/* Risk Metrics Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="border border-[var(--border-default)] rounded-[6px] p-3">
-                    <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
-                      Deterministic Score
-                    </div>
-                    <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--status-error)] mt-1">
-                      {selectedOrder.fraud_score} / 100
-                    </div>
-                  </div>
-                  <div className="border border-[var(--border-default)] rounded-[6px] p-3">
-                    <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
-                      Rule Tier
-                    </div>
-                    <div className="text-[14px] font-semibold text-[var(--text-primary)] mt-1.5">
-                      {activeReview?.risk_level || "HIGH"} — Held for Review
-                    </div>
-                  </div>
-                  <div className="border border-[var(--border-default)] rounded-[6px] p-3">
-                    <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
-                      Customer Chargebacks / Risk
-                    </div>
-                    <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--text-primary)] mt-1">
-                      {customerStats ? `${customerStats.suspicious_orders} / ${customerStats.total_orders}` : "—"}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Authoritative Deterministic Evidence vs Non-Authoritative AI Summary */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <div className="border border-[var(--status-error-border)] bg-[var(--status-error-bg)] rounded-[6px] p-3.5 text-[13px]">
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-error)]">
-                        <ShieldAlert className="w-4 h-4" />
-                        Deterministic Risk Evidence
-                      </span>
-                      <Badge tone="error" mono>
-                        AUTHORITATIVE
-                      </Badge>
-                    </div>
-                    <p className="text-[var(--text-primary)] text-[12px] leading-relaxed">
-                      {selectedOrder.hold_reason || "Fraud risk threshold exceeded."}
-                    </p>
                   </div>
 
-                  <div className="border border-[var(--border-default)] bg-[var(--bg-hover)] rounded-[6px] p-3.5 text-[13px]">
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-                        <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
-                        AI-Assisted Context Summary
-                      </span>
-                      <Badge tone="neutral" mono>
-                        ADVISORY ONLY
-                      </Badge>
-                    </div>
-                    <p className="text-[var(--text-secondary)] text-[12px] leading-relaxed">
-                      {activeReview?.ai_explanation ||
-                        "No supplemental AI narrative attached to this hold. Rely on deterministic factors and customer history above."}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Prior Order History */}
-                {customerStats && customerStats.prior_orders.length > 0 && (
-                  <div>
-                    <SectionHeader title="Customer Historical Context" className="mb-2" />
-                    <div className="border border-[var(--border-default)] rounded-[6px] overflow-hidden">
-                      <table className="w-full text-left border-collapse text-[12px]">
-                        <thead>
-                          <tr className="border-b border-[var(--border-default)] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
-                            <th className="py-2 px-3">Prior Order</th>
-                            <th className="py-2 px-3">Status</th>
-                            <th className="py-2 px-3 text-right">Amount</th>
-                            <th className="py-2 px-3">Notes</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[var(--border-default)]">
-                          {customerStats.prior_orders.slice(0, 5).map((po) => (
-                            <tr key={po.id}>
-                              <td className="py-2 px-3 font-mono">{po.order_id}</td>
-                              <td className="py-2 px-3">
-                                <StatusBadge status={po.status} />
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono tabular-nums">
-                                ${Number(po.amount || 0).toFixed(2)}
-                              </td>
-                              <td className="py-2 px-3 text-[var(--text-secondary)] truncate max-w-xs">
-                                {po.notes || "—"}
-                              </td>
+                  {/* Prior Order History */}
+                  {customerStats && customerStats.prior_orders.length > 0 && (
+                    <div>
+                      <SectionHeader title="Customer Historical Context" className="mb-2" />
+                      <div className="border border-[var(--border-default)] rounded-[6px] overflow-hidden">
+                        <table className="w-full text-left border-collapse text-[12px]">
+                          <thead>
+                            <tr className="border-b border-[var(--border-default)] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                              <th className="py-2 px-3">Prior Order</th>
+                              <th className="py-2 px-3">Status</th>
+                              <th className="py-2 px-3 text-right">Amount</th>
+                              <th className="py-2 px-3">Notes</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border-default)]">
+                            {customerStats.prior_orders.slice(0, 5).map((po) => (
+                              <tr key={po.id}>
+                                <td className="py-2 px-3 font-mono">{po.order_id}</td>
+                                <td className="py-2 px-3">
+                                  <StatusBadge status={po.status} />
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                  ${Number(po.amount || 0).toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-[var(--text-secondary)] truncate max-w-xs">
+                                  {po.notes || "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Decision Controls */}
+                  <div className="pt-4 border-t border-[var(--border-default)] space-y-3">
+                    <Input
+                      label="Auditor Decision Rationale (Persisted to order_events & FraudReview)"
+                      value={auditorNotes}
+                      onChange={(e) => setAuditorNotes(e.target.value)}
+                      placeholder="Identity verified via phone confirmation; payment approved."
+                    />
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <Button
+                        variant="primary"
+                        loading={approveMutation.isPending}
+                        disabled={isBusy}
+                        leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                        onClick={() => approveMutation.mutate(selectedOrder.order_id)}
+                        className="flex-1"
+                      >
+                        Approve & Resume Fulfillment
+                      </Button>
+                      <Button
+                        variant="danger"
+                        loading={rejectMutation.isPending}
+                        disabled={isBusy}
+                        leftIcon={<XCircle className="w-4 h-4" />}
+                        onClick={() => setConfirmRejectOpen(true)}
+                        className="flex-1"
+                      >
+                        Permanently Reject Order
+                      </Button>
                     </div>
                   </div>
-                )}
-
-                {/* Decision Controls */}
-                <div className="pt-4 border-t border-[var(--border-default)] space-y-3">
-                  <Input
-                    label="Auditor Decision Rationale (Persisted to order_events & FraudReview)"
-                    value={auditorNotes}
-                    onChange={(e) => setAuditorNotes(e.target.value)}
-                    placeholder="Identity verified via phone confirmation; payment approved."
-                  />
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <Button
-                      variant="primary"
-                      loading={approveMutation.isPending}
-                      disabled={isBusy}
-                      leftIcon={<CheckCircle2 className="w-4 h-4" />}
-                      onClick={() => approveMutation.mutate(selectedOrder.order_id)}
-                      className="flex-1"
-                    >
-                      Approve & Resume Fulfillment
-                    </Button>
-                    <Button
-                      variant="danger"
-                      loading={rejectMutation.isPending}
-                      disabled={isBusy}
-                      leftIcon={<XCircle className="w-4 h-4" />}
-                      onClick={() => setConfirmRejectOpen(true)}
-                      className="flex-1"
-                    >
-                      Permanently Reject Order
-                    </Button>
-                  </div>
                 </div>
-              </div>
-            ) : (
-              <EmptyState
-                title="Select a held order"
-                description="Choose an order from the queue to inspect evidence."
-              />
-            )}
+              ) : (
+                <EmptyState
+                  title="Select a held order"
+                  description="Choose an order from the queue to inspect evidence."
+                />
+              )}
+            </div>
           </div>
         </div>
       )}
