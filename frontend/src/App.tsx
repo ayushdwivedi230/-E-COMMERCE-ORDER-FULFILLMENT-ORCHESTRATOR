@@ -55,6 +55,7 @@ function AppContent() {
   const [preselectedSku, setPreselectedSku] = useState<string | null>(null);
   const [heldOrdersCount, setHeldOrdersCount] = useState<number>(0);
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
+  const [viewResetKey, setViewResetKey] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
@@ -135,6 +136,10 @@ function AppContent() {
   };
 
   const refreshAll = () => setRefreshTrigger((prev) => prev + 1);
+  const resetActiveViews = () => {
+    setRefreshTrigger((prev) => prev + 1);
+    setViewResetKey((prev) => prev + 1);
+  };
 
   return (
     <div className="min-h-screen flex bg-[var(--bg-app)] text-[var(--text-primary)]">
@@ -156,11 +161,14 @@ function AppContent() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenAuthModal={() => setAuthModalOpen(true)}
           session={session}
-          onSessionChange={() => setSession(getStoredSession())}
-          onDataRefresh={refreshAll}
+          onSessionChange={() => {
+            setSession(getStoredSession());
+            resetActiveViews();
+          }}
+          onDataRefresh={resetActiveViews}
         />
 
-        <main className="flex-1 overflow-y-auto p-6 lg:p-8" key={`${currentPage}-${refreshTrigger}`}>
+        <main className="flex-1 overflow-y-auto p-6 lg:p-8" key={`${currentPage}-${viewResetKey}`}>
           <div className="max-w-7xl mx-auto">
             {currentPage === "dashboard" && (
               <DashboardPage
@@ -252,7 +260,7 @@ function AppContent() {
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={() => {
           setSession(getStoredSession());
-          refreshAll();
+          resetActiveViews();
         }}
       />
     </div>
