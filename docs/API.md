@@ -19,7 +19,7 @@ To connect to `/ws/orders`, obtain a short-lived ticket from `POST /api/auth/ws-
 | Method | Path | Summary | Auth / Security |
 |---|---|---|---|
 | `GET` | `/api/agents/info` | Get Agents Info | Public |
-| `GET` | `/api/agents/telemetry` | Get Agents Telemetry | Public |
+| `GET` | `/api/agents/telemetry` | Get Agents Telemetry | Admin or fraud auditor |
 | `POST` | `/api/auth/accept-invitation` | Activate an existing customer | One-time invitation and session header |
 | `POST` | `/api/auth/login` | Login | Session header |
 | `POST` | `/api/auth/logout` | Sign out current browser | Refresh cookie and session header |
@@ -29,9 +29,9 @@ To connect to `/ws/orders`, obtain a short-lived ticket from `POST /api/auth/ws-
 | `POST` | `/api/auth/refresh` | Rotate browser credentials | Refresh cookie and session header |
 | `POST` | `/api/auth/register` | Register a new customer | Session header |
 | `POST` | `/api/auth/ws-ticket` | Issue an order stream ticket | Bearer JWT |
-| `GET` | `/api/customers` | Get Customers | Public |
-| `GET` | `/api/customers/{customer_id}/memory` | Get Customer Memory | Public |
-| `GET` | `/api/dashboard/analytics` | Get Dashboard Analytics | Public |
+| `GET` | `/api/customers` | Get Customers | Bearer JWT, customer scope enforced |
+| `GET` | `/api/customers/{customer_id}/memory` | Get Customer Memory | Admin or fraud auditor |
+| `GET` | `/api/dashboard/analytics` | Get Dashboard Analytics | Admin or fraud auditor |
 | `GET` | `/api/fraud-review/queue` | List Held Orders | Bearer JWT |
 | `POST` | `/api/fraud-review/{order_id}/approve` | Approve Held Order | Bearer JWT |
 | `POST` | `/api/fraud-review/{order_id}/reject` | Reject Held Order | Bearer JWT |

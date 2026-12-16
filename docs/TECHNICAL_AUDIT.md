@@ -6,6 +6,17 @@ The audit started from commit `0d1e7da` on `feat/visual-command-center`. That ch
 
 The baseline backend suite passed 384 tests and skipped the PostgreSQL-only concurrency test under SQLite. The frontend production build and lint completed. Vitest initially attempted to write into the Windows user profile. A temporary workspace marker and a workspace-local Vitest data directory allowed subsequent runs.
 
+## Subsystem review
+
+| Subsystem | Existing implementation | Follow-up |
+| --- | --- | --- |
+| Agents and LLM gateway | Validation, inventory, fraud, pricing, dispatch and notification run inside the existing pipeline. The LLM gateway augments explanations and notification copy. | Verify configured providers using sandbox credentials. Establish evaluation results for model and prompt versions before exposing more tools. |
+| Inventory and transitions | The inventory service locks PostgreSQL rows and records reservations. The state machine persists order transitions. | Audit recovery across every commit boundary when restarting orders after worker crashes. The 50-client test covers concurrent submissions against one SKU. |
+| Idempotency and outbox | A database record claims each submission key. Notification rows use an independent outbox consumer. | Define ownership scope for idempotency records and reconcile abandoned in-progress claims. Broker publication of order jobs needs a durable handoff. |
+| Customer memory and catalog | The customer directory computes history summaries per customer. The catalog loads products and enriches them with reservation data before applying filters. | Bound directory and catalog work as row counts grow. Measure SQL query counts and response sizes using realistic datasets. |
+| Browser and operational API | The UI uses role-aware routes, an order ledger, a command palette, a fulfillment canvas and operational pages. | Complete end-to-end and accessibility coverage for each role, major page and viewport. |
+| Deployment and observability | Existing Compose, Render, CI, Prometheus and Grafana definitions support the current service layout. | Verify service health and queue behavior with a live Redis broker and worker. Docker's engine endpoint was unavailable during this verification, so browser testing used native PostgreSQL and the application processes directly. |
+
 ## Confirmed findings
 
 | Priority | Finding | Remediation and evidence |
@@ -29,6 +40,7 @@ The baseline backend suite passed 384 tests and skipped the PostgreSQL-only conc
 | Approval and payment | Fraud actions have role checks and state transitions. Payment-provider capture and refund correctness, carrier delivery and provider signatures require sandbox integrations. | High |
 | Tenant isolation | Current resource scope is global staff access plus per-customer order access. Organization membership and tenant-aware authorization are absent. | High |
 | Logs and data handling | Order payloads and run traces can contain customer information. Review retention, production sinks, access policies, and fields emitted by individual agents and provider clients. | High |
+| Credential retention | Expired credential digests and account challenges remain available for revocation and audit until records are pruned. Add a documented retention policy and cleanup job. | Medium |
 | Outbox and worker recovery | The notification consumer is database-backed. Review broker publication, redelivery after crashes, external side effects, retry budgets and tenant scoping before adding providers. | High |
 | Stream scalability | Each open stream polls the latest 32 authorized order event IDs every three seconds. Shared PostgreSQL carries committed events across API and worker processes. Measure database load at representative connection counts before adding a Redis fan-out layer. | Medium |
 | Dependency posture | npm reported zero known advisories for resolved production frontend dependencies. pip-audit reported no known advisories for the installed Python environment. Runtime Python dependencies include loose version bounds. Scan the resolved deployment image before release. | Medium |

@@ -26,9 +26,13 @@ Work started from `0d1e7da` on `feat/visual-command-center` and proceeds on `cod
 
 ## Verification and handoff
 
-The initial backend baseline was 384 passed and one PostgreSQL-only skip. The frontend baseline lint and production build succeeded. The security checkpoint passed the three checked-in Playwright journeys in Edge. The invitation and password-reset forms were also exercised in a browser on disposable PostgreSQL. Vitest passed 12 tests. Ruff, backend Mypy, frontend lint and the TypeScript production build passed.
+The initial backend baseline was 384 passed and one PostgreSQL-only skip. The completed backend suite passed 397 tests on PostgreSQL. The SQLite run passed 396 tests at 86.52% coverage with the PostgreSQL-only test skipped. Vitest passed 12 tests. Ruff, backend Mypy, frontend lint, Compose configuration validation and the TypeScript production build passed.
+
+The security checkpoint passed the three checked-in Playwright journeys in Edge. The invitation and password-reset forms were also exercised in a browser on disposable PostgreSQL. Review the browser screenshots in the delivery archive.
 
 PostgreSQL migration preserved three seeded users and four seeded customer records. A dedicated 50-client test proved that ten available units led to exactly ten dispatches. The HTTP benchmark used 12 clients for 50 requests and measured 17.19 requests per second with zero HTTP errors. It dispatched ten orders and reported 40 stockouts. The p50, p95 and p99 response times were 524.83 ms, 1,344.93 ms and 1,389.26 ms. This single-process synthetic test used the synchronous order path and disabled external AI reasoning.
+
+The local Docker engine was unavailable. Verification used native PostgreSQL and local application processes. The live Redis broker, container image checks and staging assessment remain release gates.
 
 Existing deployments must apply `alembic upgrade head` before serving the new code. Migration `0004_auth_sessions` adds the session tables and an exclusive customer association. Migration `0005_account_actions` adds hashed invitation and password-reset records with distinct target constraints. Review and remediate duplicate or historically unverified account links against independent ownership evidence before rollout. Browser clients using previous tokens need to sign in again after upgrading.
 
