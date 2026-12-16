@@ -116,6 +116,8 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter account password"
             autoComplete={tab === "login" ? "current-password" : "new-password"}
+            minLength={tab === "register" ? 15 : undefined}
+            maxLength={128}
             required
           />
 
@@ -134,6 +136,12 @@ export const AuthDialog: React.FC<AuthDialogProps> = ({
             </Button>
           </div>
         </form>
+
+        {tab === "login" && (
+          <p className="text-xs text-[var(--text-secondary)]">
+            For a password reset or an invitation to an existing customer account, contact your workspace administrator.
+          </p>
+        )}
 
         {tab === "login" && capabilities?.demo_mode && (
           <div className="pt-3 border-t border-[var(--border-default)]">

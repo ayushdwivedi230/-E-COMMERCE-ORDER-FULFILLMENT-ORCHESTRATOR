@@ -2,8 +2,10 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
@@ -58,8 +60,11 @@ class Settings(BaseSettings):
     # Auth & Security
     JWT_SECRET_KEY: str = "dev-insecure-secret-key-change-before-production"
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    JWT_ISSUER: str = "orderflow"
+    JWT_AUDIENCE: str = "orderflow-api"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 10
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    AUTH_COOKIE_CROSS_SITE: bool = False
     RATE_LIMIT_PER_MINUTE: int = 120
     RATE_LIMIT_ENABLED: bool = True
     MAX_REQUEST_SIZE_BYTES: int = 1_048_576  # 1 MiB
@@ -118,6 +123,8 @@ class Settings(BaseSettings):
         insecure_defaults = {
             "",
             "dev-insecure-secret-key-change-before-production",
+            "local-docker-dev-secret-key-min-32-chars-ok",
+            "replace-with-a-32-char-or-longer-random-production-secret",
             "change-me",
             "secret",
         }
@@ -125,10 +132,53 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "PRODUCTION SECURITY ERROR: JWT_SECRET_KEY must be set to a strong secret (>= 32 chars) in production."
             )
-        if not self.CORS_ORIGINS or self.CORS_ORIGINS.strip() == "*":
+        if not self.cors_origin_list or not all(
+            self.is_valid_origin(origin) and origin.startswith("https://") for origin in self.cors_origin_list
+        ):
             raise RuntimeError(
                 "PRODUCTION SECURITY ERROR: CORS_ORIGINS must be an explicit origin allowlist (not '*') in production."
             )
+        database = make_url(self.effective_database_url)
+        if self.DEBUG or self.is_demo_enabled or (self.ENABLE_LLM_REASONING and self.LLM_PROVIDER.lower() == "fake"):
+            raise RuntimeError("Production requires debug mode, demo mode, and fake AI reasoning to be disabled.")
+        if not self.RATE_LIMIT_ENABLED:
+            raise RuntimeError("Production requires API rate limiting.")
+        if database.get_backend_name() != "postgresql" or database.password in {
+            "postgres",
+            "postgrespassword",
+            "password",
+            "changeme",
+        }:
+            raise RuntimeError("Production requires PostgreSQL with non-default credentials.")
+        if self.ENABLE_LLM_REASONING:
+            configured_providers = {
+                "openai": self.OPENAI_API_KEY,
+                "gemini": self.GEMINI_API_KEY,
+                "anthropic": self.ANTHROPIC_API_KEY,
+            }
+            if (
+                not configured_providers.get(self.LLM_PROVIDER.lower().strip(), "").strip()
+                or not self.MODEL_NAME.strip()
+            ):
+                raise RuntimeError("Production AI reasoning requires a supported provider, API key, and model.")
+
+    @staticmethod
+    def is_valid_origin(value: str) -> bool:
+        try:
+            url = urlsplit(value)
+            return (
+                url.scheme in {"http", "https"}
+                and bool(url.hostname)
+                and url.username is None
+                and url.password is None
+                and not any(char.isspace() or char in "*?#\\" for char in value)
+                and not url.path
+                and not url.query
+                and not url.fragment
+                and (url.port is None or url.port > 0)
+            )
+        except ValueError:
+            return False
 
     @property
     def cors_origin_list(self) -> List[str]:

@@ -1,4 +1,4 @@
-# OrderFlow — Multi-Agent E-Commerce Order Fulfillment Orchestrator
+# OrderFlow AI — Multi-Agent E-Commerce Order Fulfillment
 
 [![CI](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/ci.yml/badge.svg)](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/codeql.yml/badge.svg)](https://github.com/ayushdwivedi230/-E-COMMERCE-ORDER-FULFILLMENT-ORCHESTRATOR/actions/workflows/codeql.yml)
@@ -6,7 +6,7 @@
 ![Coverage](https://img.shields.io/badge/coverage-83.17%25-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**OrderFlow** is a production-grade, asynchronous multi-agent order fulfillment platform built with **FastAPI**, **PostgreSQL 16**, **Celery + Redis**, **SQLAlchemy 2.0**, and **React 19 + TypeScript** — combining strict ACID inventory locks, Saga compensation rollbacks, transactional outbox notifications, Argon2/JWT RBAC, Prometheus/Grafana observability, and strictly bounded LLM explanations.
+**OrderFlow AI** is an asynchronous order fulfillment platform built with **FastAPI**, **PostgreSQL**, **Celery + Redis**, **SQLAlchemy**, and **React + TypeScript**. It uses transactional inventory reservations, a deterministic order workflow, compensating state transitions, an outbox for notifications, and a role-scoped operations console. See the [implementation progress](docs/IMPLEMENTATION_PROGRESS.md) and [technical audit](docs/TECHNICAL_AUDIT.md) for verification and remaining work.
 
 ---
 

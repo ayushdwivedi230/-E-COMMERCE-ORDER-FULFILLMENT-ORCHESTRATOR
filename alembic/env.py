@@ -1,4 +1,3 @@
-import os
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
@@ -16,20 +15,8 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def get_database_url() -> str:
-    url = os.getenv("DATABASE_URL") or settings.effective_database_url
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql://", 1)
-    if url.startswith("postgresql://"):
-        try:
-            import psycopg  # noqa: F401
-        except ImportError:
-            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
-    return url
-
-
 def run_migrations_offline() -> None:
-    url = get_database_url()
+    url = settings.effective_database_url
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -44,7 +31,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     configuration = config.get_section(config.config_ini_section, {})
-    url = get_database_url()
+    url = settings.effective_database_url
     configuration["sqlalchemy.url"] = url
 
     connectable = engine_from_config(

@@ -64,6 +64,7 @@ def run_benchmark(total_requests: int = 120, concurrency: int = 12, initial_stoc
     env = os.environ.copy()
     env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
     env["DATABASE_URL"] = db_url
+    env["ECOMMERCE_DATABASE_URL"] = db_url
     env["APP_ENV"] = "development"
     env["RATE_LIMIT_ENABLED"] = "false"
     env["CELERY_TASK_ALWAYS_EAGER"] = "true"
@@ -96,7 +97,7 @@ def run_benchmark(total_requests: int = 120, concurrency: int = 12, initial_stoc
         l_status, l_body, _ = _http_post(
             f"{base_url}/api/auth/login",
             {"email": "admin@orderflow.local", "password": "AdminPassword123!"},
-            {},
+            {"X-OrderFlow-Session": "1"},
         )
         assert l_status == 200, f"Login failed: {l_body}"
         token = l_body["access_token"]

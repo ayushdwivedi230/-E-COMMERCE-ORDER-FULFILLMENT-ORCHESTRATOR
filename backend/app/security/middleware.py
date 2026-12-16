@@ -6,11 +6,13 @@ import logging
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Callable, Optional
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.app.config import settings
@@ -56,6 +58,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
         if request.url.path.startswith("/api/auth"):
             response.headers.setdefault("Cache-Control", "no-store")
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         return response
 
 
@@ -117,18 +121,26 @@ class _InMemorySlidingWindowLimiter:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
 
     def allow(self, key: str, limit: int, window_seconds: int = 60) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
+            while self._buckets:
+                first = next(iter(self._buckets.values()))
+                if first and first[-1] > cutoff:
+                    break
+                self._buckets.popitem(last=False)
+            if key not in self._buckets and len(self._buckets) >= 4096:
+                return False, 0
             bucket = self._buckets.setdefault(key, deque())
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
             if len(bucket) >= limit:
                 return False, 0
             bucket.append(now)
+            self._buckets.move_to_end(key)
             return True, max(0, limit - len(bucket))
 
     def reset(self) -> None:
@@ -143,49 +155,43 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """Per-client fixed/sliding window rate limiter backed by Redis or memory fallback."""
 
     _EXEMPT_PATHS = {"/health", "/ready", "/metrics", "/api/health"}
+    _LOGIN_PATHS = {
+        "/api/auth/login",
+        "/api/auth/register",
+        "/api/auth/refresh",
+        "/api/auth/accept-invitation",
+        "/api/auth/password-reset",
+    }
+    _INCREMENT = """
+    local count = redis.call('INCR', KEYS[1])
+    if count == 1 then redis.call('EXPIRE', KEYS[1], 65) end
+    return count
+    """
 
     def __init__(self, app: Any) -> None:
         super().__init__(app)
-        self._redis_client: Any = None
-        self._redis_checked = False
-
-    def _get_redis(self) -> Any:
-        if self._redis_checked:
-            return self._redis_client
-        self._redis_checked = True
-        try:
-            import redis
-
-            client = redis.Redis.from_url(settings.REDIS_URL, socket_timeout=0.5, socket_connect_timeout=0.5)
-            client.ping()
-            self._redis_client = client
-        except Exception:
-            self._redis_client = None
-        return self._redis_client
+        self._redis_client = Redis.from_url(
+            settings.REDIS_URL, socket_timeout=0.25, socket_connect_timeout=0.25, retry_on_timeout=False
+        )
 
     async def dispatch(self, request: Request, call_next: Callable[[Request], Any]) -> Response:
-        if not settings.RATE_LIMIT_ENABLED or request.url.path in self._EXEMPT_PATHS:
+        if not settings.RATE_LIMIT_ENABLED or request.method == "OPTIONS" or request.url.path in self._EXEMPT_PATHS:
             return await call_next(request)
 
-        limit = max(1, int(settings.RATE_LIMIT_PER_MINUTE))
+        auth_attempt = request.method == "POST" and request.url.path.rstrip("/") in self._LOGIN_PATHS
+        limit = max(1, settings.RATE_LIMIT_PER_MINUTE)
+        if auth_attempt:
+            limit = min(limit, 10)
         client_host = request.client.host if request.client else "unknown"
-        bucket_key = f"ratelimit:{client_host}"
-
-        allowed = True
-        remaining = limit
-        redis_client = self._get_redis()
-        if redis_client is not None:
-            try:
-                window = int(time.time() // 60)
-                rkey = f"{bucket_key}:{window}"
-                count = int(redis_client.incr(rkey))
-                if count == 1:
-                    redis_client.expire(rkey, 65)
-                allowed = count <= limit
-                remaining = max(0, limit - count)
-            except Exception:
-                allowed, remaining = in_memory_rate_limiter.allow(bucket_key, limit)
-        else:
+        scope = "auth" if auth_attempt else "api"
+        bucket_key = f"orderflow:ratelimit:{scope}:{client_host}"
+        try:
+            window = int(time.time() // 60)
+            count = int(await self._redis_client.eval(self._INCREMENT, 1, f"{bucket_key}:{window}"))
+            allowed, remaining = count <= limit, max(0, limit - count)
+        except (RedisError, OSError):
+            if auth_attempt and settings.APP_ENV.lower() == "production":
+                return JSONResponse(status_code=503, content={"detail": "Authentication temporarily unavailable."})
             allowed, remaining = in_memory_rate_limiter.allow(bucket_key, limit)
 
         if not allowed:

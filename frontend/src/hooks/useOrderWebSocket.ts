@@ -1,80 +1,70 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { fetchOrderStreamTicket, ROOT_BASE } from "../api";
 
-export interface WebSocketMessage {
-  type: "ORDER_PROCESSED" | "ORDER_OVERRIDDEN" | "ORDER_REJECTED" | string;
-  data: unknown;
+function streamUrl(): string {
+  if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL;
+  const url = new URL(`${ROOT_BASE}/ws/orders`, window.location.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href;
 }
 
-function getWebSocketUrl(): string {
-  if (import.meta.env.VITE_WS_URL) {
-    return import.meta.env.VITE_WS_URL;
-  }
-  if (import.meta.env.VITE_API_URL) {
-    const wsProto = import.meta.env.VITE_API_URL.startsWith("https") ? "wss" : "ws";
-    const host = import.meta.env.VITE_API_URL.replace(/^https?:\/\//, "").replace(/\/$/, "");
-    return `${wsProto}://${host}/ws/orders`;
-  }
-  return "ws://localhost:8000/ws/orders";
-}
-
-export function useOrderWebSocket(onEvent?: (msg: WebSocketMessage) => void) {
-  const [isConnected, setIsConnected] = useState<boolean>(false);
-  const [lastEvent, setLastEvent] = useState<WebSocketMessage | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const callbackRef = useRef(onEvent);
+export function useOrderWebSocket(identity: string | undefined, reconcile: () => void) {
+  const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
-    callbackRef.current = onEvent;
-  }, [onEvent]);
+    if (!identity) return;
+    let stopped = false;
+    let socket: WebSocket | undefined;
+    let retry: number | undefined;
+    let idle: number | undefined;
+    let delay = 1000;
 
-  useEffect(() => {
-    let cancelled = false;
-    let reconnectTimer: number | null = null;
+    function scheduleReconnect() {
+      window.clearTimeout(idle);
+      if (stopped) return;
+      setIsConnected(false);
+      retry = window.setTimeout(open, delay + Math.random() * 500);
+      delay = Math.min(delay * 2, 30_000);
+    }
 
-    function openSocket() {
-      if (cancelled) return;
+    async function open() {
       try {
-        const ws = new WebSocket(getWebSocketUrl());
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          if (!cancelled) setIsConnected(true);
-        };
-
-        ws.onmessage = (event) => {
+        const ticket = await fetchOrderStreamTicket();
+        if (stopped) return;
+        const stream = new WebSocket(streamUrl(), ["orderflow.v1", ticket]);
+        socket = stream;
+        idle = window.setTimeout(() => stream.close(), 30_000);
+        stream.onmessage = ({ data }) => {
+          if (stopped) return;
+          window.clearTimeout(idle);
+          idle = window.setTimeout(() => stream.close(), 30_000);
           try {
-            const parsed: WebSocketMessage = JSON.parse(event.data);
-            setLastEvent(parsed);
-            if (callbackRef.current) {
-              callbackRef.current(parsed);
+            const { type } = JSON.parse(data);
+            if (type === "RESYNC") {
+              delay = 1000;
+              setIsConnected(true);
             }
+            if (type === "RESYNC" || type === "ORDERS_CHANGED") reconcile();
           } catch {
-            // ignore keepalive frames
+            stream.close();
           }
         };
-
-        ws.onclose = () => {
-          if (!cancelled) {
-            setIsConnected(false);
-            reconnectTimer = window.setTimeout(openSocket, 4000);
-          }
-        };
-
-        ws.onerror = () => {
-          ws.close();
-        };
+        stream.onclose = scheduleReconnect;
+        stream.onerror = () => stream.close();
       } catch {
-        if (!cancelled) setIsConnected(false);
+        scheduleReconnect();
       }
     }
 
-    openSocket();
+    void open();
     return () => {
-      cancelled = true;
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      if (wsRef.current) wsRef.current.close();
+      stopped = true;
+      window.clearTimeout(retry);
+      window.clearTimeout(idle);
+      socket?.close();
+      setIsConnected(false);
     };
-  }, []);
+  }, [identity, reconcile]);
 
-  return { isConnected, lastEvent };
+  return { isConnected };
 }

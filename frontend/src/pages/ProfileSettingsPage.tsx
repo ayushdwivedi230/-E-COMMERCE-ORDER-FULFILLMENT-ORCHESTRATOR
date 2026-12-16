@@ -1,7 +1,7 @@
 import React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DatabaseZap, LogOut, Moon, Shield, Sun, UserCheck } from "lucide-react";
-import { fetchAuthCapabilities, loadDemoFixtures, setAuthToken } from "../api";
+import { fetchAuthCapabilities, loadDemoFixtures, logoutAccount } from "../api";
 import { queryKeys } from "../api/queryClient";
 import { useTheme } from "../context/themeStore";
 import { Badge, Button, SectionHeader, useToast } from "../components/ui";
@@ -107,14 +107,36 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
               size="sm"
               variant="danger"
               leftIcon={<LogOut className="w-3.5 h-3.5" />}
-              onClick={() => {
-                setAuthToken(null);
-                qc.clear();
-                onSessionChange();
-                pushToast("info", "Signed Out", "Session cleared.");
+              onClick={async () => {
+                try {
+                  await logoutAccount();
+                  qc.clear();
+                  onSessionChange();
+                  pushToast("info", "Signed Out", "This device's session has ended.");
+                } catch (error) {
+                  pushToast("error", "Sign-out failed", (error as Error).message);
+                }
               }}
             >
               Sign Out
+            </Button>
+          )}
+          {session && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await logoutAccount(true);
+                  qc.clear();
+                  onSessionChange();
+                  pushToast("info", "Signed Out", "All sessions have ended.");
+                } catch (error) {
+                  pushToast("error", "Sign-out failed", (error as Error).message);
+                }
+              }}
+            >
+              Sign Out All Devices
             </Button>
           )}
         </div>

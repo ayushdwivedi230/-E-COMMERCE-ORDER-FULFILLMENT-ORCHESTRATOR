@@ -6,9 +6,11 @@ import {
   SESSION_UPDATED_EVENT,
   fetchHeldOrders,
   getStoredSession,
+  restoreSession,
 } from "./api";
 import { queryKeys } from "./api/queryClient";
 import { AuthDialog } from "./components/AuthDialog";
+import { AccountActionDialog, type AccountLink } from "./components/AccountActionDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { Header } from "./components/layout/Header";
 import { OrderFlowLogo } from "./components/layout/OrderFlowLogo";
@@ -108,6 +110,18 @@ function parseRouteFromLocation(role: string | null | undefined): {
   return { page: getDefaultPageForRole(role), orderId: null };
 }
 
+function readAccountLink(): AccountLink | null {
+  const prefix = "#account-action?";
+  if (!window.location.hash.startsWith(prefix)) return null;
+  const params = new URLSearchParams(window.location.hash.slice(prefix.length));
+  const kind = params.get("action");
+  const token = params.get("token");
+  if ((kind === "customer_invite" || kind === "password_reset") && token?.length === 43) {
+    return { kind, token };
+  }
+  return null;
+}
+
 function AppContent() {
   const { pushToast } = useToast();
   const qc = useQueryClient();
@@ -121,7 +135,14 @@ function AppContent() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [accountLink, setAccountLink] = useState(readAccountLink);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (window.location.hash.startsWith("#account-action?")) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  }, []);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -138,7 +159,16 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
-    const onUpdated = () => setSession(getStoredSession());
+    let active = true;
+    let currentIdentity = getStoredSession()?.email;
+    const onUpdated = () => {
+      const next = getStoredSession();
+      if (currentIdentity !== next?.email) {
+        qc.clear();
+        currentIdentity = next?.email;
+      }
+      setSession(next);
+    };
     const onExpired = () => {
       setSession(null);
       setAuthModalOpen(true);
@@ -150,11 +180,17 @@ function AppContent() {
     };
     window.addEventListener(SESSION_UPDATED_EVENT, onUpdated);
     window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    void restoreSession().then((restored) => {
+      if (active && restored && !window.location.hash && !window.location.search) {
+        setCurrentPage(getDefaultPageForRole(getStoredSession()?.role));
+      }
+    });
     return () => {
+      active = false;
       window.removeEventListener(SESSION_UPDATED_EVENT, onUpdated);
       window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
     };
-  }, [pushToast]);
+  }, [pushToast, qc]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -186,9 +222,10 @@ function AppContent() {
     qc.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics }).catch(() => { });
     qc.invalidateQueries({ queryKey: ["analytics"] }).catch(() => { });
     qc.invalidateQueries({ queryKey: queryKeys.notifications }).catch(() => { });
+    qc.invalidateQueries({ queryKey: queryKeys.heldOrders }).catch(() => { });
   }, [qc]);
 
-  const { isConnected } = useOrderWebSocket(handleWsEvent);
+  const { isConnected } = useOrderWebSocket(session?.email, handleWsEvent);
 
   const navigate = (page: NavPage) => {
     setCurrentPage(page);
@@ -477,7 +514,7 @@ function AppContent() {
       />
 
       <AuthDialog
-        open={authModalOpen}
+        open={authModalOpen && !accountLink}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(newSess) => {
           setSession(getStoredSession());
@@ -488,6 +525,22 @@ function AppContent() {
           resetActiveViews();
         }}
       />
+      {accountLink && (
+        <AccountActionDialog
+          link={accountLink}
+          onClose={() => setAccountLink(null)}
+          onComplete={(newSession) => {
+            setAccountLink(null);
+            if (newSession) {
+              navigate(getDefaultPageForRole(newSession.role));
+              return;
+            }
+            pushToast("success", "Password changed", "Sign in with your new password.");
+            setAuthModalOpen(true);
+            void restoreSession();
+          }}
+        />
+      )}
     </div>
   );
 }

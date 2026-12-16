@@ -16,6 +16,7 @@ class OrderFlowUser(HttpUser):
     def on_start(self) -> None:
         resp = self.client.post(
             "/api/auth/login",
+            headers={"X-OrderFlow-Session": "1"},
             json={"email": "customer@orderflow.local", "password": "CustomerPassword123!"},
         )
         if resp.status_code == 200:

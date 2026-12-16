@@ -43,7 +43,7 @@ export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({
               onDark ? "text-white" : "text-[var(--text-primary)]"
             }`}
           >
-            OrderFlow
+            OrderFlow AI
           </span>
           <span
             className={`text-[10px] font-medium tracking-wider uppercase mt-0.5 ${

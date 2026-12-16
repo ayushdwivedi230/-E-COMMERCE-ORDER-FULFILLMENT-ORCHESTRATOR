@@ -8,16 +8,27 @@
 Protected routes require a Bearer JWT access token obtained from `POST /api/auth/login` or `POST /api/auth/register`.
 Mutating order submission routes (`POST /api/orders`, `POST /api/orders/process`) additionally require a non-empty `Idempotency-Key` header.
 
+Send `X-OrderFlow-Session: 1` on sign-in, registration, refresh, and sign-out. Browser clients include credentials for these calls and use an origin allowed by `CORS_ORIGINS`. Login and registration return the access token and set an HttpOnly `orderflow_refresh` cookie. Refresh consumes and rotates the cookie. A refresh request has an empty body. Sign-out revokes the cookie session. Sign-out-all requires an access token and revokes every session for that account.
+
+The browser also uses this header when redeeming invitations or password resets. These endpoints accept a support-issued `token` and a new `password`. The token has one purpose and expires after 30 minutes. The invitation establishes a session for the invited customer. Password reset invalidates previous sessions for the affected user.
+
+To connect to `/ws/orders`, obtain a short-lived ticket from `POST /api/auth/ws-ticket` using a bearer access token. Connect from an allowed origin and offer `orderflow.v1` followed by the ticket as the two WebSocket subprotocol values. The stream sends `RESYNC` on connect and `ORDERS_CHANGED` when committed events in the caller's scope change. Refresh visible order data through the authenticated REST API.
+
 ## Endpoints Summary
 
 | Method | Path | Summary | Auth / Security |
 |---|---|---|---|
 | `GET` | `/api/agents/info` | Get Agents Info | Public |
 | `GET` | `/api/agents/telemetry` | Get Agents Telemetry | Public |
-| `POST` | `/api/auth/login` | Login | Public |
+| `POST` | `/api/auth/accept-invitation` | Activate an existing customer | One-time invitation and session header |
+| `POST` | `/api/auth/login` | Login | Session header |
+| `POST` | `/api/auth/logout` | Sign out current browser | Refresh cookie and session header |
+| `POST` | `/api/auth/logout-all` | Sign out all devices | Bearer JWT and session header |
 | `GET` | `/api/auth/me` | Get Me | Bearer JWT |
-| `POST` | `/api/auth/refresh` | Refresh Tokens | Public |
-| `POST` | `/api/auth/register` | Register Customer | Public |
+| `POST` | `/api/auth/password-reset` | Replace password and revoke sessions | One-time reset token and session header |
+| `POST` | `/api/auth/refresh` | Rotate browser credentials | Refresh cookie and session header |
+| `POST` | `/api/auth/register` | Register a new customer | Session header |
+| `POST` | `/api/auth/ws-ticket` | Issue an order stream ticket | Bearer JWT |
 | `GET` | `/api/customers` | Get Customers | Public |
 | `GET` | `/api/customers/{customer_id}/memory` | Get Customer Memory | Public |
 | `GET` | `/api/dashboard/analytics` | Get Dashboard Analytics | Public |

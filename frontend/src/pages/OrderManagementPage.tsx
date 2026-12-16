@@ -285,7 +285,7 @@ export const OrderManagementPage: React.FC<OrderManagementPageProps> = ({
               value={searchInput}
               onChange={setSearchInput}
               onSubmit={() => {}}
-              placeholder={isStaff ? "Search order or customer ID..." : "Search order ID..."}
+              placeholder={isStaff ? "Order or customer ID" : "Search by order ID"}
             />
           </div>
           <div className="w-48">

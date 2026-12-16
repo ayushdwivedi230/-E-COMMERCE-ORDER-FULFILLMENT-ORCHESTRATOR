@@ -21,7 +21,7 @@ import {
   fetchNotifications,
   loadDemoFixtures,
   reseedDatabase,
-  setAuthToken,
+  logoutAccount,
 } from "../../api";
 import { queryKeys } from "../../api/queryClient";
 import { useTheme } from "../../context/themeStore";
@@ -146,12 +146,16 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const handleSignOut = () => {
-    setAuthToken(null);
-    qc.clear();
-    onSessionChange();
-    pushToast("info", "Signed Out", "Cleared JWT session from browser storage.");
-    if (onDataRefresh) onDataRefresh();
+  const handleSignOut = async () => {
+    try {
+      await logoutAccount();
+      qc.clear();
+      onSessionChange();
+      pushToast("info", "Signed Out", "This device's session has ended.");
+      if (onDataRefresh) onDataRefresh();
+    } catch (error) {
+      pushToast("error", "Sign-out failed", (error as Error).message);
+    }
   };
 
   const pendingOrUnreadCount = notifications.filter(
@@ -169,7 +173,7 @@ export const Header: React.FC<HeaderProps> = ({
             </IconButton>
           </div>
           <div className="hidden lg:flex items-center gap-2 text-[13px] min-w-0">
-            <span className="text-[var(--text-muted)] shrink-0">OrderFlow</span>
+            <span className="text-[var(--text-muted)] shrink-0">OrderFlow AI</span>
             <span className="text-[var(--text-muted)] shrink-0">/</span>
             <span className="font-semibold text-[var(--text-primary)] truncate max-w-[180px]">
               {PAGE_META[currentPage]?.title || currentPage}
@@ -185,7 +189,7 @@ export const Header: React.FC<HeaderProps> = ({
                 value={quickOrderQuery}
                 onChange={setQuickOrderQuery}
                 onSubmit={handleQuickLookup}
-                placeholder="Jump order ID (ORD-...)"
+                placeholder="Jump to order"
               />
             </div>
           )}
@@ -205,6 +209,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Right: Contextual Actions, Notifications, Theme & Account */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {capabilities?.demo_mode && <Badge tone="warning">Demo</Badge>}
           {canAccessPage(session?.role, "create-order") && currentPage !== "create-order" && (
             <span className="hidden sm:inline-flex">
               <Button

@@ -1,40 +1,28 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 
 const API_URL = process.env.E2E_API_URL || "http://localhost:8000";
 
 async function loginApi(
-  request: any,
+  request: APIRequestContext,
   email: string,
   password: string,
 ): Promise<{
   access_token: string;
-  refresh_token?: string;
   role: string;
   email: string;
   customer_id?: string | null;
 }> {
   const res = await request.post(`${API_URL}/api/auth/login`, {
+    headers: { "X-OrderFlow-Session": "1" },
     data: { email, password },
   });
   expect(res.ok()).toBeTruthy();
   return res.json();
 }
 
-function injectSession(page: any, session: any) {
-  return page.addInitScript((sess: any) => {
-    window.localStorage.setItem("orderflow_access_token", sess.access_token);
-    if (sess.refresh_token) {
-      window.localStorage.setItem("orderflow_refresh_token", sess.refresh_token);
-    }
-    window.localStorage.setItem(
-      "orderflow_session_meta",
-      JSON.stringify({
-        role: sess.role,
-        email: sess.email,
-        customer_id: sess.customer_id ?? null,
-      }),
-    );
-  }, session);
+async function injectSession(page: Page, request: APIRequestContext) {
+  const { cookies } = await request.storageState();
+  await page.context().addCookies(cookies.filter((cookie) => cookie.name === "orderflow_refresh"));
 }
 
 test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
@@ -42,12 +30,12 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     page,
     request,
   }) => {
-    const customerSession = await loginApi(
+    await loginApi(
       request,
       "customer@orderflow.local",
       "CustomerPassword123!",
     );
-    await injectSession(page, customerSession);
+    await injectSession(page, request);
 
     await page.goto("/#/create-order");
     await expect(page.locator("form")).toBeVisible();
@@ -127,7 +115,7 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
       "auditor@orderflow.local",
       "AuditorPassword123!",
     );
-    await injectSession(page, auditorSession);
+    await injectSession(page, request);
 
     await page.goto("/#/fraud-review");
     await expect(page.getByText(heldOrder.order_id).first()).toBeVisible();
@@ -167,7 +155,7 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
       "admin@orderflow.local",
       "AdminPassword123!",
     );
-    await injectSession(page, adminSession);
+    await injectSession(page, request);
 
     // Ensure seeded demo fixtures exist for deterministic UI verification
     const demoRes = await request.post(`${API_URL}/api/demo/load-fixtures`, {

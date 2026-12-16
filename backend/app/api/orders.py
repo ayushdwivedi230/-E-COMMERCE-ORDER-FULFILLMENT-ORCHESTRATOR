@@ -12,7 +12,6 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from backend.app.api.websocket import ws_manager
 from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.customer import Customer
@@ -42,14 +41,6 @@ router = APIRouter(prefix="/api/orders", tags=["Orders"])
 orchestrator = OrderFulfillmentOrchestrator()
 
 
-async def broadcast_order_event(event_type: str, payload: dict[str, Any]) -> None:
-    """Helper to broadcast WebSocket events asynchronously."""
-    try:
-        await ws_manager.broadcast(event_type, payload)
-    except Exception:
-        pass
-
-
 def _enforce_customer_order_ownership(current_user: Any, customer_id: str) -> None:
     """Restrict customer-role callers to their own customer_id."""
     if not isinstance(current_user, User):
@@ -63,7 +54,6 @@ def _enforce_customer_order_ownership(current_user: Any, customer_id: str) -> No
 
 def _execute_order_submission(
     request: ProcessOrderRequest,
-    background_tasks: BackgroundTasks,
     db: Session,
     idempotency_key: Optional[str],
     current_user: Any = None,
@@ -128,22 +118,13 @@ def _execute_order_submission(
         persisted_order_id = final_state.order_id if persisted_order_exists else None
         return 200, final_state.model_dump_json(), persisted_order_id
 
-    _, response_body, replayed = execute_idempotent(
+    _, response_body, _ = execute_idempotent(
         db=db,
         idempotency_key=normalized_key,
         payload=payload,
         work_fn=_run_pipeline,
     )
-    final_state = OrderState.model_validate_json(response_body)
-
-    if not replayed and background_tasks is not None:
-        background_tasks.add_task(
-            broadcast_order_event,
-            "ORDER_PROCESSED",
-            final_state.model_dump(mode="json"),
-        )
-
-    return final_state
+    return OrderState.model_validate_json(response_body)
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
@@ -248,7 +229,6 @@ def process_order(
     """Synchronous order execution endpoint requiring `Idempotency-Key`."""
     return _execute_order_submission(
         request=request,
-        background_tasks=background_tasks,
         db=db,
         idempotency_key=idempotency_key,
         current_user=current_user,
@@ -573,11 +553,6 @@ def override_held_order(
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    background_tasks.add_task(
-        broadcast_order_event,
-        "ORDER_OVERRIDDEN",
-        {"order_id": order_id, "status": "DISPATCHED", "tracking_id": order_state.tracking_id},
-    )
     return {"message": "Order successfully released from hold and dispatched.", "order_state": order_state}
 
 
@@ -615,11 +590,6 @@ def reject_held_order(
 
     db.commit()
 
-    background_tasks.add_task(
-        broadcast_order_event,
-        "ORDER_REJECTED",
-        {"order_id": order.id, "status": "REJECTED_FRAUD", "reason": rejection_reason},
-    )
     return {"message": f"Order {order_id} rejected and cancelled.", "status": "REJECTED_FRAUD"}
 
 

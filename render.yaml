@@ -7,7 +7,7 @@ services:
     region: oregon
     plan: starter
     buildCommand: pip install --no-cache-dir -r backend/requirements.txt
-    startCommand: alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 4096
     healthCheckPath: /health
     autoDeploy: false
     envVars:
@@ -15,14 +15,16 @@ services:
         value: 3.12.10
       - key: APP_ENV
         value: production
+      - key: DEBUG
+        value: "false"
+      - key: AUTH_COOKIE_CROSS_SITE
+        value: "true"
       - key: CORS_ORIGINS
         sync: false
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: ENABLE_LLM_REASONING
-        value: "true"
-      - key: LLM_PROVIDER
-        value: fake
+        value: "false"
       - key: REDIS_URL
         fromService:
           type: redis
@@ -46,6 +48,10 @@ services:
         value: 3.12.10
       - key: APP_ENV
         value: production
+      - key: DEBUG
+        value: "false"
+      - key: ENABLE_LLM_REASONING
+        value: "false"
       - key: JWT_SECRET_KEY
         fromService:
           type: web

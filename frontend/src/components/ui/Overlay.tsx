@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button, IconButton } from "./Button";
 
@@ -21,6 +21,20 @@ export const Dialog: React.FC<DialogProps> = ({
   footer,
   maxWidthClass = "max-w-md",
 }) => {
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const previousFocus = document.activeElement;
+    const initial = dialog.querySelector<HTMLElement>("form input") ?? dialog;
+    initial.focus();
+    return () => {
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -34,18 +48,38 @@ export const Dialog: React.FC<DialogProps> = ({
 
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/40"
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex='0']",
+        )].filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || active === event.currentTarget)) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }}
     >
       <div
         className={`w-full ${maxWidthClass} bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[8px] shadow-[var(--shadow-popover)]`}
       >
         <div className="flex items-start justify-between px-5 py-4 border-b border-[var(--border-default)]">
           <div>
-            <h3 className="text-[16px] font-semibold text-[var(--text-primary)]">{title}</h3>
+            <h3 id={titleId} className="text-[16px] font-semibold text-[var(--text-primary)]">{title}</h3>
             {description && (
-              <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">{description}</p>
+              <p id={descriptionId} className="text-[13px] text-[var(--text-secondary)] mt-0.5">{description}</p>
             )}
           </div>
           <IconButton label="Close dialog" size="sm" onClick={onClose}>

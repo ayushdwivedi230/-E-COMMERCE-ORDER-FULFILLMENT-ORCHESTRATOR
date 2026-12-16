@@ -34,12 +34,12 @@ describe("OrderFlow Frontend API Client", () => {
       dispatchEvent: vi.fn(),
     });
     vi.restoreAllMocks();
+    setAuthToken(null);
   });
 
-  it("manages JWT token and session metadata storage", () => {
+  it("keeps the access token and session metadata in memory", () => {
     setStoredSession({
       access_token: "jwt-access-1",
-      refresh_token: "jwt-refresh-1",
       role: "admin",
       email: "admin@orderflow.local",
       customer_id: null,
@@ -53,6 +53,8 @@ describe("OrderFlow Frontend API Client", () => {
       Authorization: "Bearer jwt-access-1",
       "Content-Type": "application/json",
     });
+    expect(window.localStorage.getItem("orderflow_access_token")).toBeNull();
+    expect(window.localStorage.getItem("orderflow_refresh_token")).toBeNull();
 
     setAuthToken(null);
     expect(getStoredSession()).toBeNull();
@@ -162,7 +164,6 @@ describe("OrderFlow Frontend API Client", () => {
   it("automatically refreshes JWT on 401 and retries original request once", async () => {
     setStoredSession({
       access_token: "expired-access",
-      refresh_token: "valid-refresh",
       role: "admin",
       email: "admin@orderflow.local",
       customer_id: null,
@@ -179,7 +180,6 @@ describe("OrderFlow Frontend API Client", () => {
         ok: true,
         json: async () => ({
           access_token: "fresh-access",
-          refresh_token: "fresh-refresh",
           role: "admin",
           email: "admin@orderflow.local",
           customer_id: null,
@@ -195,6 +195,11 @@ describe("OrderFlow Frontend API Client", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[1][0]).toContain("/api/auth/refresh");
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      credentials: "include",
+      headers: { "X-OrderFlow-Session": "1" },
+    });
+    expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
     expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe("Bearer fresh-access");
   });
 

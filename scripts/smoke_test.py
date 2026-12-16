@@ -52,6 +52,7 @@ def run_smoke_test(base_url: str, email: str, password: str, wait_seconds: int =
     login_status, login_data = _http_json(
         f"{base}/api/auth/login",
         method="POST",
+        headers={"X-OrderFlow-Session": "1"},
         payload={"email": email, "password": password},
     )
     if login_status != 200 or not login_data.get("access_token"):

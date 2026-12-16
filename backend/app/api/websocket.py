@@ -1,63 +1,98 @@
-import json
+"""Authorized refresh signals derived from committed order events."""
+
+import asyncio
 import logging
-from typing import Any, Dict, List
+import time
+from collections import Counter
+from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
-logger = logging.getLogger("ecommerce.websocket")
+from backend.app.config import settings
+from backend.app.database import SessionLocal
+from backend.app.models.order import Order, OrderEvent
+from backend.app.security.auth import decode_token, resolve_session_user
+from backend.app.security.middleware import in_memory_rate_limiter
+
 router = APIRouter(tags=["WebSocket"])
+logger = logging.getLogger("orderflow.websocket")
+PROTOCOL = "orderflow.v1"
+POLL_SECONDS = 3
+HEARTBEAT_SECONDS = 20
+ACTIVE_PER_ADDRESS = 16
+ACTIVE_TOTAL = 256
+_active: Counter[str] = Counter()
 
 
-class WebSocketManager:
-    """Manages active WebSocket client connections and broadcasts live fulfillment events."""
-
-    def __init__(self) -> None:
-        self.active_connections: List[WebSocket] = []
-
-    async def connect(self, websocket: WebSocket) -> None:
-        await websocket.accept()
-        self.active_connections.append(websocket)
-        logger.info(f"WebSocket client connected. Active: {len(self.active_connections)}")
-
-    def disconnect(self, websocket: WebSocket) -> None:
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
-            logger.info(f"WebSocket client disconnected. Active: {len(self.active_connections)}")
-
-    async def broadcast(self, event_type: str, payload: Dict[str, Any]) -> None:
-        """Broadcast an event to all connected frontend clients."""
-        if not self.active_connections:
-            return
-
-        message = json.dumps({"type": event_type, "data": payload}, default=str)
-        dead_connections: List[WebSocket] = []
-
-        for conn in self.active_connections:
-            try:
-                await conn.send_text(message)
-            except Exception as e:
-                logger.warning(f"Failed to send to client: {e}")
-                dead_connections.append(conn)
-
-        for dead in dead_connections:
-            self.disconnect(dead)
+def _stream_snapshot(claims: dict[str, Any]) -> tuple[str, ...]:
+    with SessionLocal() as db:
+        user = resolve_session_user(db, claims)
+        query = select(OrderEvent.id).order_by(OrderEvent.created_at.desc(), OrderEvent.id.desc()).limit(32)
+        if user.role == "customer" and user.customer_id:
+            query = query.join(Order, Order.id == OrderEvent.order_id).where(Order.customer_id == user.customer_id)
+        elif user.role not in {"admin", "fraud_auditor"}:
+            raise HTTPException(status_code=403)
+        return tuple(db.scalars(query))
 
 
-ws_manager = WebSocketManager()
+async def _send(websocket: WebSocket, kind: str, sequence: int) -> None:
+    await asyncio.wait_for(websocket.send_json({"type": kind, "sequence": sequence}), timeout=2)
 
 
 @router.websocket("/ws/orders")
-async def websocket_orders_endpoint(websocket: WebSocket):
-    """Real-time WebSocket stream for order fulfillment and agent telemetry events."""
-    await ws_manager.connect(websocket)
+async def websocket_orders_endpoint(websocket: WebSocket) -> None:
+    address = websocket.client.host if websocket.client else "unknown"
+    protocols = websocket.scope.get("subprotocols", [])
+    allowed, _ = in_memory_rate_limiter.allow(f"order-stream:{address}", 60)
+    if (
+        not allowed
+        or _active.get(address, 0) >= ACTIVE_PER_ADDRESS
+        or _active.total() >= ACTIVE_TOTAL
+        or websocket.headers.get("origin") not in settings.cors_origin_list
+        or len(protocols) != 2
+        or protocols[0] != PROTOCOL
+        or len(protocols[1]) > 2048
+    ):
+        await websocket.close(code=1008)
+        return
+    _active[address] += 1
     try:
-        while True:
-            # Keep connection alive; clients can send ping/commands
-            data = await websocket.receive_text()
-            if data == "ping":
-                await websocket.send_text(json.dumps({"type": "pong"}))
-    except WebSocketDisconnect:
-        ws_manager.disconnect(websocket)
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}")
-        ws_manager.disconnect(websocket)
+        claims = decode_token(protocols[1], expected_type="order_stream")
+        snapshot = await run_in_threadpool(_stream_snapshot, claims)
+        await websocket.accept(subprotocol=PROTOCOL)
+        sequence = 0
+        await _send(websocket, "RESYNC", sequence)
+        started = last_message = time.monotonic()
+        while time.monotonic() - started < 300:
+            # The stream is server-to-client. Transport pings are handled by the WebSocket server.
+            try:
+                message = await asyncio.wait_for(websocket.receive(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                message = None
+            if message:
+                if message["type"] == "websocket.receive":
+                    await websocket.close(code=1008)
+                return
+            latest = await run_in_threadpool(_stream_snapshot, claims)
+            if latest != snapshot:
+                snapshot = latest
+                sequence += 1
+                await _send(websocket, "ORDERS_CHANGED", sequence)
+                last_message = time.monotonic()
+            elif time.monotonic() - last_message >= HEARTBEAT_SECONDS:
+                await _send(websocket, "HEARTBEAT", sequence)
+                last_message = time.monotonic()
+        await websocket.close(code=1000)
+    except HTTPException:
+        await websocket.close(code=1008)
+    except (WebSocketDisconnect, TimeoutError, RuntimeError):
+        return
+    except Exception:
+        logger.error("Order stream temporarily unavailable")
+        await websocket.close(code=1011)
+    finally:
+        _active[address] -= 1
+        if not _active[address]:
+            del _active[address]

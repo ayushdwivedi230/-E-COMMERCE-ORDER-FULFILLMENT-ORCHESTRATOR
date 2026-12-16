@@ -34,6 +34,10 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const TOKEN_STORAGE_KEY = "orderflow_access_token";
 const REFRESH_STORAGE_KEY = "orderflow_refresh_token";
 const SESSION_STORAGE_KEY = "orderflow_session_meta";
+const SESSION_HEADERS = { "X-OrderFlow-Session": "1" };
+type SessionMetadata = Omit<AuthSession, "access_token">;
+let accessToken: string | null = null;
+let sessionMetadata: SessionMetadata | null = null;
 
 export const SESSION_UPDATED_EVENT = "orderflow:session-updated";
 export const SESSION_EXPIRED_EVENT = "orderflow:session-expired";
@@ -74,59 +78,22 @@ function notifySessionEvent(name: string): void {
 }
 
 export function setAuthToken(token: string | null): void {
-  if (typeof window === "undefined") return;
-  if (token) {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } else {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-    window.localStorage.removeItem(REFRESH_STORAGE_KEY);
-    window.localStorage.removeItem(SESSION_STORAGE_KEY);
-    window.localStorage.removeItem("orderflow_active_role");
-  }
+  accessToken = token;
+  if (!token) sessionMetadata = null;
   notifySessionEvent(SESSION_UPDATED_EVENT);
 }
 
 export function setStoredSession(session: AuthSession | null): void {
-  if (typeof window === "undefined") return;
-  if (!session) {
-    setAuthToken(null);
-    return;
-  }
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, session.access_token);
-  if (session.refresh_token) {
-    window.localStorage.setItem(REFRESH_STORAGE_KEY, session.refresh_token);
-  }
-  window.localStorage.setItem(
-    SESSION_STORAGE_KEY,
-    JSON.stringify({
-      role: session.role,
-      email: session.email,
-      customer_id: session.customer_id ?? null,
-    }),
-  );
-  notifySessionEvent(SESSION_UPDATED_EVENT);
+  sessionMetadata = session && { role: session.role, email: session.email, customer_id: session.customer_id ?? null };
+  setAuthToken(session?.access_token ?? null);
 }
 
-export function getStoredSession(): {
-  role: string;
-  email: string;
-  customer_id?: string | null;
-} | null {
-  if (typeof window === "undefined") return null;
-  const token = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-  const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
-  if (!token || !raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+export function getStoredSession(): SessionMetadata | null {
+  return sessionMetadata;
 }
 
 export function getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token =
-    typeof window !== "undefined" ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : extra;
+  return accessToken ? { ...extra, Authorization: `Bearer ${accessToken}` } : extra;
 }
 
 export function createIdempotencyKey(): string {
@@ -179,36 +146,52 @@ async function parseError(res: Response, fallback: string): Promise<ApiError> {
 
 let refreshPromise: Promise<boolean> | null = null;
 
-async function attemptTokenRefresh(): Promise<boolean> {
-  if (typeof window === "undefined") return false;
-  const refreshToken = window.localStorage.getItem(REFRESH_STORAGE_KEY);
-  if (!refreshToken) return false;
-
+async function attemptTokenRefresh(notifyExpiry = true): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
-
-  refreshPromise = (async () => {
+  const expectedIdentity = sessionMetadata?.email;
+  const refresh = async () => {
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        headers: SESSION_HEADERS,
+        credentials: "include",
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
       });
       if (!res.ok) {
-        setAuthToken(null);
-        notifySessionEvent(SESSION_EXPIRED_EVENT);
+        if (res.status === 401 && accessToken) {
+          setAuthToken(null);
+          if (notifyExpiry) notifySessionEvent(SESSION_EXPIRED_EVENT);
+        }
         return false;
       }
       const nextSession: AuthSession = await res.json();
+      if (expectedIdentity && expectedIdentity !== nextSession.email) {
+        setAuthToken(null);
+        if (notifyExpiry) notifySessionEvent(SESSION_EXPIRED_EVENT);
+        return false;
+      }
       setStoredSession(nextSession);
       return true;
     } catch {
       return false;
-    } finally {
-      refreshPromise = null;
     }
-  })();
-
+  };
+  refreshPromise = withSessionLock(refresh).finally(() => { refreshPromise = null; });
   return refreshPromise;
+}
+
+function withSessionLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("orderflow-browser-session", operation);
+  }
+  return operation();
+}
+
+export function restoreSession(): Promise<boolean> {
+  window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  window.localStorage.removeItem(REFRESH_STORAGE_KEY);
+  window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  return attemptTokenRefresh(false);
 }
 
 interface RequestOptions {
@@ -218,6 +201,7 @@ interface RequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   auth?: boolean;
+  sessionCookie?: boolean;
   fallbackError?: string;
 }
 
@@ -229,6 +213,7 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     signal,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     auth = true,
+    sessionCookie = false,
     fallbackError = "Request failed",
   } = opts;
 
@@ -252,6 +237,7 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
         headers: mergedHeaders,
         body,
         signal: controller.signal,
+        ...(sessionCookie ? { credentials: "include" as const } : {}),
       });
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -272,20 +258,12 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     }
   };
 
+  const requestToken = accessToken;
+  const requestEmail = sessionMetadata?.email;
   let res = await execOnce();
-  if (
-    res.status === 401 &&
-    auth &&
-    typeof window !== "undefined" &&
-    window.localStorage.getItem(TOKEN_STORAGE_KEY)
-  ) {
-    const refreshed = await attemptTokenRefresh();
-    if (refreshed) {
-      res = await execOnce();
-    } else {
-      setAuthToken(null);
-      notifySessionEvent(SESSION_EXPIRED_EVENT);
-    }
+  if (res.status === 401 && auth && requestToken && accessToken && sessionMetadata?.email === requestEmail) {
+    const refreshed = requestToken !== accessToken || await attemptTokenRefresh();
+    if (refreshed && sessionMetadata?.email === requestEmail) res = await execOnce();
   }
 
   if (!res.ok) {
@@ -295,16 +273,19 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
 }
 
 export async function loginAccount(email: string, password: string): Promise<AuthSession> {
-  const res = await apiRequest(`${API_BASE}/auth/login`, {
-    method: "POST",
-    auth: false,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-    fallbackError: "Invalid email or password",
+  return withSessionLock(async () => {
+    const res = await apiRequest(`${API_BASE}/auth/login`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ email, password }),
+      fallbackError: "Invalid email or password",
+    });
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
   });
-  const data: AuthSession = await res.json();
-  setStoredSession(data);
-  return data;
 }
 
 export async function registerAccount(
@@ -312,16 +293,65 @@ export async function registerAccount(
   fullName: string,
   password: string,
 ): Promise<AuthSession> {
-  const res = await apiRequest(`${API_BASE}/auth/register`, {
-    method: "POST",
-    auth: false,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, full_name: fullName, password }),
-    fallbackError: "Account registration failed",
+  return withSessionLock(async () => {
+    const res = await apiRequest(`${API_BASE}/auth/register`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ email, full_name: fullName, password }),
+      fallbackError: "Account registration failed",
+    });
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
   });
-  const data: AuthSession = await res.json();
-  setStoredSession(data);
-  return data;
+}
+
+export async function logoutAccount(allDevices = false): Promise<void> {
+  const identity = sessionMetadata?.email;
+  await withSessionLock(async () => {
+    if (allDevices && (!accessToken || identity !== sessionMetadata?.email)) {
+      throw new ApiError("Sign in again before revoking other devices.");
+    }
+    await apiRequest(`${API_BASE}/auth/${allDevices ? "logout-all" : "logout"}`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: allDevices ? getAuthHeaders(SESSION_HEADERS) : SESSION_HEADERS,
+    });
+    setAuthToken(null);
+  });
+}
+
+export async function fetchOrderStreamTicket(): Promise<string> {
+  const res = await apiRequest(`${API_BASE}/auth/ws-ticket`, { method: "POST" });
+  const data: { ticket: string } = await res.json();
+  return data.ticket;
+}
+
+export type AccountActionKind = "customer_invite" | "password_reset";
+
+export async function redeemAccountAction(
+  action: AccountActionKind,
+  token: string,
+  password: string,
+): Promise<AuthSession | null> {
+  return withSessionLock(async () => {
+    const endpoint = action === "customer_invite" ? "accept-invitation" : "password-reset";
+    const res = await apiRequest(`${API_BASE}/auth/${endpoint}`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ token, password }),
+      fallbackError: "Unable to use this account link.",
+    });
+    if (action === "password_reset") return null;
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
+  });
 }
 
 export async function fetchAuthCapabilities(): Promise<AuthCapabilities> {
