@@ -139,6 +139,19 @@ describe("OrderFlow Frontend API Client", () => {
     expect(fetchMock.mock.calls[0][0]).toContain("/api/fraud-review/ORD-HELD-1/approve");
   });
 
+  it("refreshes credentials without automatically repeating a fraud approval", async () => {
+    const session = { access_token: "old-access", role: "fraud_auditor", email: "staff@example.com" };
+    setStoredSession(session);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ detail: "Expired" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ...session, access_token: "new-access" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(overrideHeldOrder("ORD-HELD-1", "Verified")).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain("/auth/refresh");
+    expect(getAuthHeaders()).toEqual({ Authorization: "Bearer new-access" });
+  });
+
   it("sends Bearer token on protected operational and analytics calls", async () => {
     setAuthToken("jwt-admin");
     const fetchMock = vi.fn().mockResolvedValue({

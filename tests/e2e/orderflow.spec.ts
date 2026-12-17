@@ -51,18 +51,36 @@ test.describe("OrderFlow End-to-End Fulfillment Flows", () => {
     await expect(page.getByText(/TRK-/).first()).toBeVisible();
 
     // Navigate to Order Details and verify customer-safe fulfillment timeline (no internal agent dumps)
-    const detailsBtn = page.getByRole("button", { name: /Deep Audit View/i });
+    const detailsBtn = page.getByRole("button", { name: "Track order", exact: true });
     await expect(detailsBtn).toBeVisible();
     await detailsBtn.click();
 
-    await expect(page.getByText(/Fulfillment State Timeline/i)).toBeVisible();
-    await expect(page.getByText(/Interactive Fulfillment Workflow Canvas/i)).toBeVisible();
-    await expect(page.getByText(/Order Line Items/i)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Delivery progress" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Items in this order" })).toBeVisible();
     await expect(page.getByText(/Agent Execution Logs/i)).toHaveCount(0);
 
     // Direct navigation to restricted admin route shows role access guard
     await page.goto("/#/system-health");
     await expect(page.getByText(/Access Restricted for Role/i)).toBeVisible();
+  });
+
+  test("Public entry opens customer sign-in and the cart carries two quantities into checkout", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: /Every order/ })).toBeVisible();
+    await page.getByRole("button", { name: "Reserve", exact: true }).click();
+    await expect(page.getByText(/Hold available stock/)).toBeVisible();
+    await page.getByRole("button", { name: "Track my orders" }).click();
+    await page.getByLabel("Email address").fill("customer@orderflow.local");
+    await page.getByLabel("Password", { exact: true }).fill("CustomerPassword123!");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Shop and track." })).toBeVisible();
+    await page.getByRole("button", { name: "Add to cart", exact: true }).first().click();
+    await expect(page.getByRole("heading", { name: "Your cart" })).toBeVisible();
+    await page.getByRole("button", { name: /^Increase .* quantity$/ }).click();
+    await expect(page.getByLabel("Quantity 2")).toBeVisible();
+    await page.getByRole("button", { name: "Continue to checkout" }).click();
+    await expect(page.getByRole("heading", { name: "Checkout", exact: true })).toBeVisible();
+    await expect(page.getByText(/Shipping Details/i).first()).toBeVisible();
   });
 
   test("Auditor reviews and approves a held high-risk order with deterministic vs AI separation", async ({

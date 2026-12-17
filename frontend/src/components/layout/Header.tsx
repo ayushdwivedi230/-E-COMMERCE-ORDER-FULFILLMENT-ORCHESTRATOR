@@ -11,7 +11,6 @@ import {
   Menu,
   Moon,
   Plus,
-  RotateCcw,
   Sun,
   UserCheck,
 } from "lucide-react";
@@ -20,7 +19,6 @@ import {
   fetchAuthCapabilities,
   fetchNotifications,
   loadDemoFixtures,
-  reseedDatabase,
   logoutAccount,
 } from "../../api";
 import { queryKeys } from "../../api/queryClient";
@@ -29,7 +27,6 @@ import { PAGE_META, canAccessPage, type NavPage } from "../../utils/rbac";
 import {
   Badge,
   Button,
-  ConfirmDialog,
   DropdownMenu,
   IconButton,
   SearchField,
@@ -45,6 +42,7 @@ interface HeaderProps {
   onOpenAuthModal: () => void;
   onOpenCommandPalette: () => void;
   session: { role: string; email: string; customer_id?: string | null } | null;
+  status: React.ReactNode;
   onSessionChange: () => void;
   onDataRefresh?: () => void;
 }
@@ -57,6 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAuthModal,
   onOpenCommandPalette,
   session,
+  status,
   onSessionChange,
   onDataRefresh,
 }) => {
@@ -64,8 +63,6 @@ export const Header: React.FC<HeaderProps> = ({
   const { pushToast } = useToast();
   const qc = useQueryClient();
   const [quickOrderQuery, setQuickOrderQuery] = useState("");
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [loadingFixtures, setLoadingFixtures] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -101,25 +98,6 @@ export const Header: React.FC<HeaderProps> = ({
     if (!trimmed) return;
     onOpenOrder(trimmed);
     setQuickOrderQuery("");
-  };
-
-  const handleConfirmReset = async () => {
-    setResetting(true);
-    try {
-      await reseedDatabase();
-      await qc.invalidateQueries();
-      pushToast("success", "Baseline Data Restored", "Catalog SKUs, customers, and accounts verified.");
-      if (onDataRefresh) onDataRefresh();
-      setConfirmResetOpen(false);
-    } catch (err: unknown) {
-      pushToast(
-        "error",
-        "Reset Failed",
-        err instanceof Error ? err.message : "Could not re-seed database",
-      );
-    } finally {
-      setResetting(false);
-    }
   };
 
   const handleLoadFixtures = async () => {
@@ -172,14 +150,14 @@ export const Header: React.FC<HeaderProps> = ({
               <Menu className="w-4 h-4" />
             </IconButton>
           </div>
-          <div className="hidden lg:flex items-center gap-2 text-[13px] min-w-0">
+          <div className="hidden 2xl:flex items-center gap-2 text-[13px] min-w-0">
             <span className="text-[var(--text-muted)] shrink-0">OrderFlow AI</span>
             <span className="text-[var(--text-muted)] shrink-0">/</span>
             <span className="font-semibold text-[var(--text-primary)] truncate max-w-[180px]">
               {PAGE_META[currentPage]?.title || currentPage}
             </span>
           </div>
-          <div className="flex sm:hidden text-[13px] font-semibold text-[var(--text-primary)] truncate">
+          <div className="block min-w-0 truncate text-[13px] font-semibold text-[var(--text-primary)] 2xl:hidden">
             {PAGE_META[currentPage]?.title || currentPage}
           </div>
 
@@ -210,6 +188,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Right: Contextual Actions, Notifications, Theme & Account */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {capabilities?.demo_mode && <Badge tone="warning">Demo</Badge>}
+          {status}
           {canAccessPage(session?.role, "create-order") && currentPage !== "create-order" && (
             <span className="hidden sm:inline-flex">
               <Button
@@ -242,12 +221,6 @@ export const Header: React.FC<HeaderProps> = ({
                     label: "Load 6 Lifecycle Scenarios",
                     icon: <DatabaseZap className="w-3.5 h-3.5" />,
                     onSelect: handleLoadFixtures,
-                  },
-                  {
-                    id: "reset-seed",
-                    label: "Reset Baseline Seed",
-                    icon: <RotateCcw className="w-3.5 h-3.5" />,
-                    onSelect: () => setConfirmResetOpen(true),
                   },
                 ]}
               />
@@ -381,15 +354,6 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </header>
 
-      <ConfirmDialog
-        open={confirmResetOpen}
-        onClose={() => setConfirmResetOpen(false)}
-        onConfirm={handleConfirmReset}
-        title="Reset Baseline Catalog & Customers"
-        message="Re-seeds sample customers, products, historical orders, and demo RBAC accounts idempotently without dropping tables."
-        confirmLabel="Reset Baseline Data"
-        loading={resetting}
-      />
     </>
   );
 };

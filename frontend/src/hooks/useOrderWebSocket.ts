@@ -1,18 +1,13 @@
 import { useEffect, useState } from "react";
 import { fetchOrderStreamTicket, ROOT_BASE } from "../api";
-
-function streamUrl(): string {
-  if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL;
-  const url = new URL(`${ROOT_BASE}/ws/orders`, window.location.origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.href;
-}
+import { apiConfiguration, orderStreamUrl } from "../api/config";
 
 export function useOrderWebSocket(identity: string | undefined, reconcile: () => void) {
   const [isConnected, setIsConnected] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || apiConfiguration.problem) return;
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: number | undefined;
@@ -23,6 +18,7 @@ export function useOrderWebSocket(identity: string | undefined, reconcile: () =>
       window.clearTimeout(idle);
       if (stopped) return;
       setIsConnected(false);
+      setReconnecting(true);
       retry = window.setTimeout(open, delay + Math.random() * 500);
       delay = Math.min(delay * 2, 30_000);
     }
@@ -31,7 +27,7 @@ export function useOrderWebSocket(identity: string | undefined, reconcile: () =>
       try {
         const ticket = await fetchOrderStreamTicket();
         if (stopped) return;
-        const stream = new WebSocket(streamUrl(), ["orderflow.v1", ticket]);
+        const stream = new WebSocket(orderStreamUrl(ROOT_BASE, window.location.origin), ["orderflow.v1", ticket]);
         socket = stream;
         idle = window.setTimeout(() => stream.close(), 30_000);
         stream.onmessage = ({ data }) => {
@@ -43,6 +39,7 @@ export function useOrderWebSocket(identity: string | undefined, reconcile: () =>
             if (type === "RESYNC") {
               delay = 1000;
               setIsConnected(true);
+              setReconnecting(false);
             }
             if (type === "RESYNC" || type === "ORDERS_CHANGED") reconcile();
           } catch {
@@ -63,8 +60,9 @@ export function useOrderWebSocket(identity: string | undefined, reconcile: () =>
       window.clearTimeout(idle);
       socket?.close();
       setIsConnected(false);
+      setReconnecting(false);
     };
   }, [identity, reconcile]);
 
-  return { isConnected };
+  return { isConnected, reconnecting };
 }

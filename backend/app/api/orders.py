@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, List, Literal, Optional, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -22,7 +23,7 @@ from backend.app.models.user import User
 from backend.app.observability.logging import get_correlation_id
 from backend.app.observability.metrics import refresh_database_gauges
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.schemas.order import OrderSummaryResponse, ProcessOrderRequest
+from backend.app.schemas.order import CustomerOrderSummary, OrderSummaryResponse, ProcessOrderRequest
 from backend.app.schemas.order_state import OrderItemState, OrderState
 from backend.app.security.auth import get_current_user, require_roles
 from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
@@ -227,15 +228,35 @@ def process_order(
     current_user: User = Depends(get_current_user),
 ):
     """Synchronous order execution endpoint requiring `Idempotency-Key`."""
-    return _execute_order_submission(
+    result = _execute_order_submission(
         request=request,
         db=db,
         idempotency_key=idempotency_key,
         current_user=current_user,
     )
+    if isinstance(current_user, User) and current_user.role == "customer":
+        content = result.model_dump(
+            mode="json",
+            exclude={
+                "fraud_score",
+                "fraud_risk_factors",
+                "fraud_ai_reasoning",
+                "review_status",
+                "customer_notification_draft",
+                "tool_execution_logs",
+                "agent_execution_logs",
+                "fraud_status",
+                "payment_information",
+                "hold_reason",
+            },
+        )
+        if result.hold_reason:
+            content["hold_reason"] = "Fulfillment needs attention. Check the order status for updates."
+        return JSONResponse(content=content)
+    return result
 
 
-@router.get("", response_model=List[OrderSummaryResponse])
+@router.get("", response_model=List[OrderSummaryResponse | CustomerOrderSummary])
 def get_orders(
     response: Response = cast(Response, None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -257,8 +278,11 @@ def get_orders(
     sort_order_val = sort_order if isinstance(sort_order, str) else "desc"
 
     query = db.query(Order)
-    if isinstance(current_user, User) and current_user.role == "customer":
+    is_customer = isinstance(current_user, User) and current_user.role == "customer"
+    if is_customer:
         query = query.filter(Order.customer_id == current_user.customer_id)
+        if sort_by_val == "fraud_score":
+            sort_by_val = "created_at"
     if status_val:
         statuses = [s.strip().upper() for s in status_val.split(",") if s.strip()]
         if len(statuses) == 1:
@@ -292,20 +316,24 @@ def get_orders(
     for o in orders:
         c_name = o.customer.name if o.customer else None
         i_count = sum(item.quantity for item in o.items) if o.items else 0
-        results.append(
-            OrderSummaryResponse(
-                order_id=o.id,
-                customer_id=o.customer_id,
-                customer_name=c_name,
-                item_count=i_count,
-                status=o.status,
-                final_amount=o.total_amount or Decimal("0.00"),
-                fraud_score=float(o.fraud_score or 0.0),
-                hold_reason=o.hold_reason,
-                tracking_id=o.tracking_id,
-                created_at=o.created_at,
-            )
+        summary = CustomerOrderSummary(
+            order_id=o.id,
+            customer_id=o.customer_id,
+            customer_name=c_name,
+            item_count=i_count,
+            status=o.status,
+            final_amount=o.total_amount or Decimal("0.00"),
+            tracking_id=o.tracking_id,
+            created_at=o.created_at,
         )
+        if is_customer:
+            results.append(summary)
+        else:
+            results.append(
+                OrderSummaryResponse(
+                    **summary.model_dump(), fraud_score=float(o.fraud_score or 0.0), hold_reason=o.hold_reason
+                )
+            )
     return results
 
 
@@ -390,13 +418,11 @@ def get_order_details(
     def _sanitize_event_reason(ev: OrderEvent) -> Optional[str]:
         if not is_customer_caller:
             return ev.reason
-        if ev.to_status in {"HELD", "HELD_FOR_REVIEW", "REJECTED_FRAUD"}:
-            return "Order verification review update."
-        return ev.reason
+        return None
 
     safe_hold_reason = (
         "Order requires additional verification before fulfillment."
-        if (is_customer_caller and order.status in {"HELD", "HELD_FOR_REVIEW", "REJECTED_FRAUD"})
+        if is_customer_caller and order.hold_reason
         else order.hold_reason
     )
 
@@ -413,7 +439,7 @@ def get_order_details(
         "tax_amount": float(order.tax_amount or 0.0),
         "shipping_cost": float(order.shipping_cost or 0.0),
         "total_amount": float(order.total_amount or 0.0),
-        "fraud_score": 0.0 if is_customer_caller else float(order.fraud_score or 0.0),
+        **({} if is_customer_caller else {"fraud_score": float(order.fraud_score or 0.0)}),
         "hold_reason": safe_hold_reason,
         "tracking_id": order.tracking_id,
         "created_at": order.created_at,
@@ -446,7 +472,7 @@ def get_order_details(
                 "shipping_method": shipment.shipping_method,
                 "status": shipment.status,
                 "estimated_delivery": shipment.estimated_delivery,
-                "dispatch_notes": shipment.dispatch_notes,
+                "dispatch_notes": None if is_customer_caller else shipment.dispatch_notes,
             }
             if shipment
             else None
@@ -484,7 +510,7 @@ def get_order_details(
                     if order.tracking_id and shipment
                     else f" Tracking: {order.tracking_id}."
                     if order.tracking_id
-                    else f" Notice: {order.hold_reason or 'Order currently held for processing.'}"
+                    else f" Notice: {safe_hold_reason or 'Order is being processed.'}"
                 )
             ),
             "sms_summary": f"Order {order.id} is {order.status}."
@@ -492,7 +518,7 @@ def get_order_details(
             "status": "DRAFTED",
             "intent": "CONFIRMED"
             if order.status == "DISPATCHED"
-            else ("HELD_FRAUD" if (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
+            else ("HELD_FRAUD" if not is_customer_caller and (order.fraud_score or 0) >= 70 else "HELD_GENERAL"),
         },
     }
 

@@ -6,6 +6,7 @@ import {
   SESSION_UPDATED_EVENT,
   fetchHeldOrders,
   getStoredSession,
+  logoutAccount,
   restoreSession,
 } from "./api";
 import { queryKeys } from "./api/queryClient";
@@ -13,11 +14,15 @@ import { AuthDialog } from "./components/AuthDialog";
 import { AccountActionDialog, type AccountLink } from "./components/AccountActionDialog";
 import { CommandPalette } from "./components/CommandPalette";
 import { Header } from "./components/layout/Header";
+import { WorkspaceStatus, type StreamStatus } from "./components/layout/WorkspaceStatus";
 import { OrderFlowLogo } from "./components/layout/OrderFlowLogo";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Button, Drawer, Skeleton, ToastProvider, useToast } from "./components/ui";
 import { ThemeProvider } from "./context/ThemeContext";
 import { useOrderWebSocket } from "./hooks/useOrderWebSocket";
+import { AccessPage, PublicLanding, type Portal } from "./pages/PublicEntry";
+import { apiConfiguration } from "./api/config";
+import type { CartItem } from "./pages/CartPage";
 import {
   ALL_NAV_PAGES,
   PAGE_META,
@@ -44,6 +49,7 @@ const CreateOrderPage = lazy(() =>
 const CatalogPage = lazy(() =>
   import("./pages/CatalogPage").then((m) => ({ default: m.CatalogPage })),
 );
+const CartPage = lazy(() => import("./pages/CartPage").then((m) => ({ default: m.CartPage })));
 const InventoryPage = lazy(() =>
   import("./pages/InventoryPage").then((m) => ({ default: m.InventoryPage })),
 );
@@ -131,7 +137,9 @@ function AppContent() {
   const [currentPage, setCurrentPage] = useState<NavPage>(initial.page);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(initial.orderId);
   const [preselectedItem, setPreselectedItem] = useState<{ sku: string; qty: number } | null>(null);
-  const [viewResetKey, setViewResetKey] = useState<number>(0);
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [checkoutItems, setCheckoutItems] = useState<CartItem[]>();
+  const [locationHash, setLocationHash] = useState(window.location.hash);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
@@ -146,6 +154,7 @@ function AppContent() {
 
   useEffect(() => {
     const syncRoute = () => {
+      setLocationHash(window.location.hash);
       const parsed = parseRouteFromLocation(getStoredSession()?.role);
       setCurrentPage(parsed.page);
       if (parsed.orderId) setSelectedOrderId(parsed.orderId);
@@ -165,6 +174,8 @@ function AppContent() {
       const next = getStoredSession();
       if (currentIdentity !== next?.email) {
         qc.clear();
+        setCart([]);
+        setCheckoutItems(undefined);
         currentIdentity = next?.email;
       }
       setSession(next);
@@ -222,10 +233,11 @@ function AppContent() {
     qc.invalidateQueries({ queryKey: queryKeys.dashboardAnalytics }).catch(() => { });
     qc.invalidateQueries({ queryKey: ["analytics"] }).catch(() => { });
     qc.invalidateQueries({ queryKey: queryKeys.notifications }).catch(() => { });
-    qc.invalidateQueries({ queryKey: queryKeys.heldOrders }).catch(() => { });
   }, [qc]);
 
-  const { isConnected } = useOrderWebSocket(session?.email, handleWsEvent);
+  const { isConnected, reconnecting } = useOrderWebSocket(session?.email, handleWsEvent);
+  const stream: StreamStatus = !session ? "Sign-in required" : apiConfiguration.problem ? "Unavailable" :
+    isConnected ? "Connected" : reconnecting ? "Reconnecting" : "Connecting";
 
   const navigate = (page: NavPage) => {
     setCurrentPage(page);
@@ -253,27 +265,69 @@ function AppContent() {
   };
 
   const handleCreateWithSku = (sku: string, qty: number = 1) => {
+    if (session?.role === "customer") {
+      setCart((items) => items.some((item) => item.sku === sku)
+        ? items.map((item) => item.sku === sku ? { ...item, quantity: item.quantity + qty } : item)
+        : [...items, { sku, quantity: qty }]);
+      navigate("cart");
+      return;
+    }
     setPreselectedItem({ sku, qty });
     navigate("create-order");
   };
 
-  const resetActiveViews = () => setViewResetKey((prev) => prev + 1);
+  const resetActiveViews = () => { void qc.invalidateQueries(); };
   const authorizedForCurrentPage = canAccessPage(session?.role, currentPage);
+  const customer = session?.role === "customer";
+  const portal: Portal | null = locationHash === "#/sign-in/company" ? "company" :
+    locationHash === "#/sign-in/customer" ? "customer" : null;
+  function openPortal(next: Portal) {
+    window.location.hash = `#/sign-in/${next}`;
+  }
+
+  if (!session && !accountLink && portal) {
+    return <AccessPage
+      key={portal}
+      portal={portal}
+      onPortal={openPortal}
+      onAuthenticated={(next) => navigate(getDefaultPageForRole(next.role))}
+    />;
+  }
+  if (!session && !authModalOpen && !accountLink && (!locationHash || locationHash === "#/") && !window.location.search) {
+    return <PublicLanding onPortal={openPortal} onCatalog={() => navigate("catalog")} />;
+  }
 
   return (
     <div className="min-h-screen flex bg-[var(--bg-app)] text-[var(--text-primary)] overflow-x-hidden">
-      <Sidebar
+      {!customer && <Sidebar
         currentPage={currentPage}
         onNavigate={navigate}
         heldCount={heldOrdersCount}
-        isConnected={isConnected}
+        stream={stream}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         userRole={session?.role}
-      />
+      />}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <Header
+        {customer ? (
+          <header className="of-customer-nav">
+            <button type="button" onClick={() => navigate("customer-overview")} aria-label="Customer home"><OrderFlowLogo /></button>
+            <nav aria-label="Customer portal">
+              {[
+                ["catalog", "Shop"], ["cart", cart.length ? `Cart (${cart.length})` : "Cart"], ["orders", "My orders"],
+                ["notifications", "Updates"], ["profile", "Account"],
+              ].map(([page, label]) => (
+                <button key={page} type="button" aria-current={page === currentPage ? "page" : undefined} onClick={() => navigate(page as NavPage)}>{label}</button>
+              ))}
+            </nav>
+            <button type="button" className="of-btn of-btn--outline" onClick={() => {
+              void logoutAccount().then(() => { window.location.hash = "#/"; }).catch((failure: unknown) => {
+                pushToast("error", "Sign-out failed", failure instanceof Error ? failure.message : "Please try again.");
+              });
+            }}>Sign out</button>
+          </header>
+        ) : <Header
           currentPage={currentPage}
           onNavigate={navigate}
           onOpenOrder={openOrderDetails}
@@ -281,6 +335,7 @@ function AppContent() {
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onOpenCommandPalette={() => setPaletteOpen(true)}
           session={session}
+          status={<WorkspaceStatus role={session?.role} stream={stream} />}
           onSessionChange={() => {
             const next = getStoredSession();
             setSession(next);
@@ -290,11 +345,11 @@ function AppContent() {
             resetActiveViews();
           }}
           onDataRefresh={resetActiveViews}
-        />
+        />}
 
         <main
           className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
-          key={`${currentPage}-${viewResetKey}`}
+          key={currentPage}
         >
           <div className="max-w-7xl mx-auto">
             {!authorizedForCurrentPage ? (
@@ -306,12 +361,10 @@ function AppContent() {
                   <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">
                     {session
                       ? `Access Restricted for Role "${session.role}"`
-                      : "Authentication Required"}
+                      : "Sign in to continue"}
                   </h2>
                   <p className="text-[13px] text-[var(--text-secondary)]">
-                    {session
-                      ? `Your active role (${session.role}) is not permitted to access "${PAGE_META[currentPage].title}". Backend API endpoints enforce this boundary independently.`
-                      : `Sign in with an authorized OrderFlow account to access "${PAGE_META[currentPage].title}".`}
+                    {session ? `Your account does not have access to ${PAGE_META[currentPage].title}.` : `Sign in with your OrderFlow account to open ${PAGE_META[currentPage].title}.`}
                   </p>
                 </div>
                 <div className="flex items-center justify-center gap-2.5 pt-1">
@@ -338,13 +391,11 @@ function AppContent() {
                     onNavigateToInventory={() => navigate("inventory")}
                     onNavigateToCreate={() => navigate("create-order")}
                     onRequireAuth={() => setAuthModalOpen(true)}
+                    onFilterOrders={navigateFilteredOrders}
                   />
                 )}
                 {currentPage === "customer-overview" && (
                   <CustomerOverviewPage
-                    customerEmail={session?.email}
-                    customerId={session?.customer_id}
-                    onCreateOrder={() => navigate("create-order")}
                     onBrowseCatalog={() => navigate("catalog")}
                     onCreateWithSku={(sku) => handleCreateWithSku(sku, 1)}
                     onViewOrder={openOrderDetails}
@@ -370,16 +421,28 @@ function AppContent() {
                     key={preselectedItem ? `${preselectedItem.sku}-${preselectedItem.qty}` : "default-sku"}
                     initialSku={preselectedItem?.sku}
                     initialQty={preselectedItem?.qty}
+                    initialItems={checkoutItems}
                     userRole={session?.role}
                     userCustomerId={session?.customer_id}
                     onViewOrderDetails={openOrderDetails}
                     onRequireAuth={() => setAuthModalOpen(true)}
+                    onOrderCreated={() => { setCart([]); setCheckoutItems(undefined); }}
                   />
                 )}
                 {currentPage === "catalog" && (
                   <CatalogPage
                     onAddToOrder={handleCreateWithSku}
                     userRole={session?.role}
+                  />
+                )}
+                {currentPage === "cart" && (
+                  <CartPage
+                    items={cart}
+                    onQuantity={(sku, quantity) => setCart((items) => quantity === 0
+                      ? items.filter((item) => item.sku !== sku)
+                      : items.map((item) => item.sku === sku ? { ...item, quantity } : item))}
+                    onShop={() => navigate("catalog")}
+                    onCheckout={() => { setCheckoutItems(cart); navigate("create-order"); }}
                   />
                 )}
                 {currentPage === "inventory" && (

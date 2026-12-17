@@ -16,6 +16,7 @@ import {
 import {
   createAsyncOrder,
   createIdempotencyKey,
+  fetchAuthCapabilities,
   fetchCustomers,
   fetchOrderDetails,
   fetchProducts,
@@ -39,6 +40,7 @@ import {
   useToast,
 } from "../components/ui";
 import type { AsyncOrderAccepted, OrderState } from "../types";
+import type { CartItem } from "./CartPage";
 
 interface LineItemDraft {
   id: string;
@@ -49,6 +51,7 @@ interface LineItemDraft {
 interface CreateOrderPageProps {
   initialSku?: string | null;
   initialQty?: number;
+  initialItems?: CartItem[];
   userRole?: string | null;
   userCustomerId?: string | null;
   onOrderCreated?: (orderId: string) => void;
@@ -79,6 +82,7 @@ const WIZARD_STEPS = [
 export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   initialSku,
   initialQty = 1,
+  initialItems,
   userRole,
   userCustomerId,
   onOrderCreated,
@@ -90,19 +94,19 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const isStaff = userRole === "admin" || userRole === "fraud_auditor";
   const isCustomer = userRole === "customer";
 
-  const [step, setStep] = useState<number>(1);
+  const [step, setStep] = useState<number>(initialItems?.length ? 3 : 1);
   const [execMode, setExecMode] = useState<"sync" | "async">("sync");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     userCustomerId || "CUST-001",
   );
-  const [lineItems, setLineItems] = useState<LineItemDraft[]>([
-    { id: "line-1", sku: initialSku || "KB-MECH-RGB", quantity: Math.max(1, initialQty) },
-  ]);
-  const [couponCode, setCouponCode] = useState<string>("WELCOME10");
-  const [shippingStreet, setShippingStreet] = useState<string>("742 Evergreen Terrace");
-  const [shippingCity, setShippingCity] = useState<string>("Springfield");
-  const [shippingState, setShippingState] = useState<string>("OR");
-  const [shippingZip, setShippingZip] = useState<string>("97477");
+  const [lineItems, setLineItems] = useState<LineItemDraft[]>(() => initialItems?.length
+    ? initialItems.map((item) => ({ id: item.sku, ...item }))
+    : [{ id: "line-1", sku: initialSku || "", quantity: Math.max(1, initialQty) }]);
+  const [couponCode, setCouponCode] = useState("");
+  const [shippingStreet, setShippingStreet] = useState("");
+  const [shippingCity, setShippingCity] = useState("");
+  const [shippingState, setShippingState] = useState("");
+  const [shippingZip, setShippingZip] = useState("");
   const [billingMismatch, setBillingMismatch] = useState<boolean>(false);
   const [simulatedFailedAttempts, setSimulatedFailedAttempts] = useState<number>(0);
 
@@ -110,6 +114,8 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const [orderResult, setOrderResult] = useState<OrderState | null>(null);
   const [asyncAccepted, setAsyncAccepted] = useState<AsyncOrderAccepted | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const { data: capabilities } = useQuery({ queryKey: queryKeys.capabilities, queryFn: fetchAuthCapabilities });
+  const demo = capabilities?.demo_mode === true;
 
   const { data: products = [] } = useQuery({
     queryKey: queryKeys.products(),
@@ -218,10 +224,10 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
       country: "USA",
     },
     payment_information: {
-      payment_method: "CREDIT_CARD",
-      payment_status: "AUTHORIZED",
-      transaction_token: "tok_live_orderflow",
-      billing_address: billingMismatch
+      payment_method: demo ? "CREDIT_CARD" : "MANUAL",
+      payment_status: demo ? "AUTHORIZED" : "PENDING",
+      transaction_token: demo ? "tok_demo_orderflow" : "manual_order",
+      billing_address: demo && billingMismatch
         ? {
           street: "PO Box 111",
           city: "Anchorage",
@@ -238,7 +244,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
         },
     },
     coupon_code: couponCode || undefined,
-    simulate_recent_failed_attempts: simulatedFailedAttempts,
+    simulate_recent_failed_attempts: demo ? simulatedFailedAttempts : 0,
   });
 
   const submitMutation = useMutation({
@@ -274,6 +280,12 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
 
   const handleRunPipeline = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitMutation.isPending) return;
+    if (lineItems.some((item) => !item.sku.trim() || !Number.isInteger(item.quantity) || item.quantity < 1)
+      || !shippingStreet.trim() || !shippingCity.trim() || !shippingState.trim() || !shippingZip.trim()) {
+      setErrorMsg("Select valid products and complete the shipping address before submitting.");
+      return;
+    }
     setErrorMsg(null);
     submitMutation.mutate({ key: idempotencyKey, mode: execMode, payload: buildPayload() });
   };
@@ -325,13 +337,14 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   return (
     <div className="space-y-5 animate-page-enter">
       <PageHeader
-        title="Guided Order Creation"
+        title={isCustomer ? "Checkout" : "Create an order"}
         description={
           isStaff
-            ? "Visual multi-step product selection, atomic cart reservations, and interactive workflow canvas execution."
-            : "Select hardware items, confirm shipping details, and follow your order live through dispatch."
+            ? "Select a customer, prepare the shipment and submit the order."
+            : demo ? "Confirm shipping details for this demonstration order. No payment is collected."
+              : "Confirm your shipping details. This checkout submits an order without collecting payment."
         }
-        actions={
+        actions={demo ? (
           <div className="flex items-center gap-1.5 flex-wrap">
             <Button size="sm" variant="secondary" onClick={() => applyPreset("dispatch")}>
               Clean Dispatch
@@ -353,7 +366,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
               </>
             )}
           </div>
-        }
+        ) : undefined}
       />
 
       {!userRole && (
@@ -431,7 +444,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                     ? `Dispatched · Tracking Reference: ${orderResult?.tracking_id || asyncDetails?.tracking_id}`
                     : orderResult?.hold_reason ||
                     asyncDetails?.hold_reason ||
-                    "Order recorded cleanly. Follow live fulfillment progress below."}
+                    "Order received. Open tracking for recorded updates."}
                 </p>
               </div>
             </div>
@@ -449,7 +462,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                     onViewOrderDetails((orderResult?.order_id || asyncAccepted?.order_id)!)
                   }
                 >
-                  Deep Audit View
+                  {isCustomer ? "Track order" : "Inspect workflow"}
                 </Button>
               )}
             </div>
@@ -464,12 +477,12 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
             </div>
           )}
 
-          <FulfillmentCanvas
+          {isStaff && <FulfillmentCanvas
             orderDetails={asyncDetails || undefined}
             orderState={orderResult || undefined}
             isStaff={isStaff}
             heightClass="h-[360px]"
-          />
+          />}
 
           {isStaff && (
             <details className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-4">

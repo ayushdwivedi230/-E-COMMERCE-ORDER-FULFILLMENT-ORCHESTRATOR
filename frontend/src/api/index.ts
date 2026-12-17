@@ -23,10 +23,9 @@ import type {
   SystemHealthResponse,
   SystemReadyResponse,
 } from "../types";
+import { apiConfiguration } from "./config";
 
-export const ROOT_BASE = import.meta.env.VITE_API_URL
-  ? import.meta.env.VITE_API_URL.replace(/\/$/, "")
-  : "http://localhost:8000";
+export const ROOT_BASE = apiConfiguration.origin ?? "";
 
 const API_BASE = `${ROOT_BASE}/api`;
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -147,6 +146,7 @@ async function parseError(res: Response, fallback: string): Promise<ApiError> {
 let refreshPromise: Promise<boolean> | null = null;
 
 async function attemptTokenRefresh(notifyExpiry = true): Promise<boolean> {
+  if (apiConfiguration.problem) return false;
   if (refreshPromise) return refreshPromise;
   const expectedIdentity = sessionMetadata?.email;
   const refresh = async () => {
@@ -202,6 +202,7 @@ interface RequestOptions {
   timeoutMs?: number;
   auth?: boolean;
   sessionCookie?: boolean;
+  acceptDegraded?: boolean;
   fallbackError?: string;
 }
 
@@ -214,8 +215,10 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     timeoutMs = DEFAULT_TIMEOUT_MS,
     auth = true,
     sessionCookie = false,
+    acceptDegraded = false,
     fallbackError = "Request failed",
   } = opts;
+  if (apiConfiguration.problem) throw new ApiError(apiConfiguration.problem);
 
   const execOnce = async (): Promise<Response> => {
     const controller = new AbortController();
@@ -239,15 +242,11 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
         signal: controller.signal,
         ...(sessionCookie ? { credentials: "include" as const } : {}),
       });
-    } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        if (controller.signal.reason === "timeout") {
-          throw new ApiError("Request timed out while waiting for OrderFlow API.", {
-            isTimeout: true,
-          });
-        }
-        throw err;
+    } catch {
+      if (controller.signal.reason === "timeout") {
+        throw new ApiError("Request timed out while waiting for OrderFlow API.", { isTimeout: true });
       }
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       throw new ApiError(
         "Unable to reach OrderFlow API. Verify backend availability or network connection.",
         { isNetworkError: true },
@@ -262,11 +261,13 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
   const requestEmail = sessionMetadata?.email;
   let res = await execOnce();
   if (res.status === 401 && auth && requestToken && accessToken && sessionMetadata?.email === requestEmail) {
+    const replayable = method === "GET" || method === "HEAD" ||
+      Object.keys(headers).some((key) => key.toLowerCase() === "idempotency-key");
     const refreshed = requestToken !== accessToken || await attemptTokenRefresh();
-    if (refreshed && sessionMetadata?.email === requestEmail) res = await execOnce();
+    if (refreshed && replayable && sessionMetadata?.email === requestEmail) res = await execOnce();
   }
 
-  if (!res.ok) {
+  if (!res.ok && !(acceptDegraded && res.status === 503)) {
     throw await parseError(res, fallbackError);
   }
   return res;
@@ -699,20 +700,12 @@ export async function fetchHealthStatus(signal?: AbortSignal): Promise<SystemHea
 }
 
 export async function fetchReadyStatus(signal?: AbortSignal): Promise<SystemReadyResponse> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort("timeout"), DEFAULT_TIMEOUT_MS);
-  if (signal) signal.addEventListener("abort", () => controller.abort(), { once: true });
-  try {
-    const res = await fetch(`${ROOT_BASE}/ready`, { signal: controller.signal });
-    const body = await res.json().catch(() => null);
-    if (!body) throw new ApiError("Readiness probe unavailable", { status: res.status });
-    return body;
-  } catch (err: unknown) {
-    if (err instanceof ApiError) throw err;
-    throw new ApiError("Unable to reach readiness endpoint.", { isNetworkError: true });
-  } finally {
-    clearTimeout(timer);
+  const res = await apiRequest(`${ROOT_BASE}/ready`, { auth: false, signal, acceptDegraded: true });
+  const body = await res.json().catch(() => null);
+  if (typeof body?.checks?.database !== "string" || typeof body?.checks?.redis !== "string") {
+    throw new ApiError("Readiness probe returned an invalid response.", { status: res.status });
   }
+  return body;
 }
 
 export async function fetchExecutionRunLogs(

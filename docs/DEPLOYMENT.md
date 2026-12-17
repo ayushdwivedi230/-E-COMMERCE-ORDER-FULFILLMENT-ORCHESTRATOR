@@ -1,5 +1,45 @@
 # Deployment & Release Guide
 
+## Existing Render deployment
+
+The inspected production services are `ecommerce-frontend` and `ecommerce-backend`. The older frontend bundle already contained the public API origin during the failed dashboard check. Render logs showed PostgreSQL missing `orders.idempotency_key` and `inventory_reservations.sku`. The API health probe returned 200, readiness returned 503 with Redis down, and the failing analytics response lacked a CORS header. A live WebSocket could coexist with that failure.
+
+### Environment and release order
+
+| Setting | Required value or source |
+| --- | --- |
+| Backend `APP_ENV` / `DEBUG` | `production` / `false` |
+| Backend `DATABASE_URL` | The existing Render PostgreSQL internal URL. Confirm any `ECOMMERCE_DATABASE_URL` override points to the same intended database. |
+| Backend and worker `REDIS_URL` | The appropriate private Redis-compatible Render Key Value endpoint. Verify that an authenticated worker is running and responds to probes. |
+| Backend `JWT_SECRET_KEY` | A generated Render secret of at least 32 characters. |
+| Backend `CORS_ORIGINS` | `https://ecommerce-frontend-jv3b.onrender.com` for the existing site. Include any authorized custom HTTPS domains as explicit comma-separated origins. |
+| Backend `AUTH_COOKIE_CROSS_SITE` | `true` for the existing split origins. For reliable persistent cookies, deploy the frontend and API under the same registrable domain or behind a same-origin HTTPS proxy. |
+| Backend `ENABLE_LLM_REASONING` | `false` until a supported live provider and credentials are configured. |
+| Frontend `VITE_API_URL` | `https://ecommerce-backend-2hjr.onrender.com`. Vite uses it at build time. |
+| Frontend build and publish | `cd frontend && npm ci && npm run build`, publish `frontend/dist`, rewrite `/*` to `/index.html`. |
+| Health endpoints | Use `/health` for process liveness and test `/ready` separately for PostgreSQL schema and broker readiness. |
+
+The repository Blueprint derives the frontend API URL from its corresponding API service and prompts for the frontend’s origin. The existing services use their actual dashboard values above. Edit settings on the service already serving traffic and confirm the deployed source commit. Rebuild the frontend after changing its environment variable.
+
+### Repair a legacy database
+
+Run the read-only schema report against an authorized connection from the repository root.
+
+```sh
+python -m scripts.legacy_schema
+```
+
+For a structurally matching unversioned checkout or revisions 0001–0002 with missing known columns, validate the repair against a restored copy of the production backup, including reservation SKU backfills and row counts. The adoption command creates known missing structures, rejects unknown missing columns and conflicting data, and records 0003 only after compatibility work finishes. Use a confirmed backup and a scheduled window before applying these changes to production. An ordinary versioned database follows its regular Alembic path.
+
+```sh
+python -m scripts.legacy_schema --adopt-after-backup
+alembic upgrade head
+```
+
+Keep the production frontend and API on compatible commits. The new browser relies on the rotating-cookie and WebSocket-ticket protocol. After the authorized deployment, verify `/health`, `/ready`, an authorized staff call to `/api/dashboard/analytics`, an unauthorized call returning 401, and the browser’s order stream. Existing browser sessions may require sign-in after release.
+
+## CI release reference
+
 OrderFlow deploys continuously to GitHub Container Registry (`ghcr.io`) and Render via `.github/workflows/cd.yml`. Tag pushes (`v*`) create versioned GitHub Releases automatically via `.github/workflows/release.yml`.
 
 ---

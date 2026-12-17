@@ -78,7 +78,8 @@ services:
   - type: web
     name: orderflow-frontend
     env: static
-    buildCommand: cd frontend && npm ci && npm run build
+    autoDeploy: false
+    buildCommand: test -n "$VITE_API_URL" && cd frontend && npm ci && npm run build
     staticPublishPath: frontend/dist
     envVars:
       - key: VITE_API_URL

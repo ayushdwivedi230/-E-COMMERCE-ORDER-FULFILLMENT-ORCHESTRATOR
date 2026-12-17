@@ -35,6 +35,8 @@ export const queryKeys = {
   auditEvents: (params: Record<string, unknown>) => ["audit", "events", params] as const,
   operationsQueue: ["operations", "queue"] as const,
   operationsHealth: ["operations", "health"] as const,
+  liveness: ["connection", "api"] as const,
+  readiness: ["connection", "readiness"] as const,
   notifications: ["notifications"] as const,
   runLogs: (limit: number) => ["operations", "run-logs", limit] as const,
 };

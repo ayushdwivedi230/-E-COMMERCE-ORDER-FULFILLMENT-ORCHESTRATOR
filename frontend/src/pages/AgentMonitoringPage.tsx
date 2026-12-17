@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bot, RefreshCw } from "lucide-react";
-import { ApiError, fetchAgentsInfo, fetchAgentsTelemetry } from "../api";
+import { ApiError, fetchAgentsInfo, fetchAgentsTelemetry, fetchOrderDetails } from "../api";
 import { queryKeys } from "../api/queryClient";
+import { FulfillmentCanvas } from "../components/FulfillmentCanvas";
 import {
   Badge,
   Button,
@@ -35,6 +36,8 @@ export const AgentMonitoringPage: React.FC<AgentMonitoringPageProps> = ({
   onViewOrder,
   onRequireAuth,
 }) => {
+  const [orderId, setOrderId] = useState("");
+  const [step, setStep] = useState<number | null>(null);
   const { data: meta } = useQuery({
     queryKey: ["agents", "info"],
     queryFn: ({ signal }) => fetchAgentsInfo(signal) as Promise<AgentsMetaResponse>,
@@ -55,12 +58,30 @@ export const AgentMonitoringPage: React.FC<AgentMonitoringPageProps> = ({
 
   const isAuthError =
     error instanceof ApiError && (error.status === 401 || error.status === 403);
+  const recentIds = Array.from(new Set(telemetry?.agents.flatMap((agent) => agent.recent_events.map((event) => event.order_id)))).slice(0, 12);
+  const selected = recentIds.includes(orderId) ? orderId : recentIds[0];
+  const run = useQuery({
+    queryKey: queryKeys.orderDetails(selected || ""),
+    queryFn: ({ signal }) => fetchOrderDetails(selected, signal),
+    enabled: Boolean(selected),
+  });
+  const events = run.data?.events ?? [];
+  const replay = step !== null && step < events.length && run.data ? {
+    ...run.data,
+    status: events[step].to_status,
+    events: events.slice(0, step + 1),
+    agent_logs: run.data.agent_logs.filter((event) => Date.parse(event.created_at) <= Date.parse(events[step].created_at)),
+    shipment: null,
+    tracking_id: undefined,
+    hold_reason: undefined,
+    notification_draft: undefined,
+  } : run.data;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Agent Pipeline Telemetry"
-        description="Per-agent execution latency, outcome distribution, and registered Microsoft Agent Framework tool schemas."
+        title="Agent Studio"
+        description="Inspect real order transitions and the agents that recorded them."
         meta={
           meta && (
             <Badge tone="neutral" mono>
@@ -80,6 +101,31 @@ export const AgentMonitoringPage: React.FC<AgentMonitoringPageProps> = ({
           </Button>
         }
       />
+
+      {recentIds.length > 0 && (
+        <section className="of-panel">
+          <div className="of-panel__heading">
+            <div><h2>Execution replay</h2><p>Review recorded transitions without rerunning the order.</p></div>
+            <label className="of-agent-picker">Recorded order
+              <select value={selected} onChange={(event) => { setOrderId(event.target.value); setStep(null); }}>
+                {recentIds.map((id) => <option key={id}>{id}</option>)}
+              </select>
+            </label>
+          </div>
+          {run.isError && <ErrorState message={run.error.message} onRetry={() => void run.refetch()} />}
+          {run.isPending && <Skeleton className="h-52 m-5" />}
+          {replay && <>
+            {events.length > 0 && <div className="of-replay">
+              <label>Execution step
+                <input type="range" min={0} max={events.length} value={step ?? events.length} onChange={(event) => setStep(Number(event.target.value))} />
+              </label>
+              <span>{step !== null && step < events.length ? `${step + 1} of ${events.length}: ${events[step].to_status.replaceAll("_", " ")}` : "Final recorded state"}</span>
+              {onViewOrder && <button type="button" className="of-text-action" onClick={() => onViewOrder(selected)}>Open order</button>}
+            </div>}
+            <FulfillmentCanvas orderDetails={replay} heightClass="h-[330px]" />
+          </>}
+        </section>
+      )}
 
       {isAuthError ? (
         <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-6 flex items-center justify-between gap-4">

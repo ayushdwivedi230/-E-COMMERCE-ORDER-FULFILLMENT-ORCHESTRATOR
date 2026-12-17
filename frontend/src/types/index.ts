@@ -359,6 +359,7 @@ export interface SystemReadyResponse {
   checks: {
     database: string;
     redis: string;
+    schema?: string;
   };
 }
 

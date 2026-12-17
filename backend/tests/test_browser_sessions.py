@@ -292,6 +292,38 @@ def _add_order_event(db, customer_id):
     db.commit()
 
 
+def test_customer_views_keep_internal_risk_details_private(browser, db_session):
+    login = _login(browser)
+    order = Order(
+        id=f"test-{uuid4().hex}",
+        customer_id="CUST-001",
+        status="HELD",
+        shipping_address="Fixture",
+        payment_method="MANUAL",
+        fraud_score=91,
+        hold_reason="Internal risk detail",
+    )
+    db_session.add(order)
+    db_session.flush()
+    db_session.add(
+        OrderEvent(
+            id=uuid4().hex, order_id=order.id, to_status="HELD", actor="Auditor", reason="Internal review evidence"
+        )
+    )
+    db_session.commit()
+    summary = browser.get("/api/orders", headers=_bearer(login))
+    assert summary.status_code == 200
+    row = next(item for item in summary.json() if item["order_id"] == order.id)
+    assert "fraud_score" not in row
+    assert "hold_reason" not in row
+
+    response = browser.get(f"/api/orders/{order.id}", headers=_bearer(login))
+    assert response.status_code == 200
+    assert "fraud_score" not in response.json()
+    assert "Internal risk detail" not in response.text
+    assert "Internal review evidence" not in response.text
+
+
 def test_order_stream_enforces_origin_session_and_order_ownership(browser, db_session):
     login = _login(browser)
     token = login.json()["access_token"]

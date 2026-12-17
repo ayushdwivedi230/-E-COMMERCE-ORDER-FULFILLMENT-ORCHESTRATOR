@@ -10,8 +10,8 @@ export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({
   onDark = false,
 }) => {
   return (
-    <div className="flex items-center gap-2.5 select-none">
-      <div className="w-8 h-8 rounded-[8px] bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shrink-0 shadow-sm">
+    <div className="of-logo flex items-center gap-2.5 select-none">
+      <div className="of-logo__mark">
         <svg
           width="18"
           height="18"
@@ -20,20 +20,8 @@ export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({
           xmlns="http://www.w3.org/2000/svg"
           aria-hidden="true"
         >
-          <rect x="3" y="4" width="11" height="6" rx="1.5" fill="white" />
-          <rect x="10" y="14" width="11" height="6" rx="1.5" fill="#99F6E4" />
-          <path
-            d="M14 7H17.5C18.6046 7 19.5 7.89543 19.5 9V11.5"
-            stroke="white"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-          <path
-            d="M10 17H6.5C5.39543 17 4.5 16.1046 4.5 15V12.5"
-            stroke="#99F6E4"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
+          <path d="m12 3 8 4.6v8.8L12 21l-8-4.6V7.6L12 3Z" stroke="#eff6ea" strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="m4 7.6 8 4.6 8-4.6M12 12.2V21M8 5.3l8 4.6" stroke="#aadebd" strokeWidth="1.6" strokeLinejoin="round" />
         </svg>
       </div>
       {!compact && (
@@ -44,13 +32,6 @@ export const OrderFlowLogo: React.FC<OrderFlowLogoProps> = ({
             }`}
           >
             OrderFlow AI
-          </span>
-          <span
-            className={`text-[10px] font-medium tracking-wider uppercase mt-0.5 ${
-              onDark ? "text-blue-200/70" : "text-[var(--text-muted)]"
-            }`}
-          >
-            Command Center
           </span>
         </div>
       )}

@@ -12,8 +12,9 @@ depends_on = None
 
 def upgrade() -> None:
     connection = op.get_bind()
+    offline = op.get_context().as_sql
     if (
-        not op.get_context().as_sql
+        not offline
         and connection.execute(
             sa.text(
                 "SELECT customer_id FROM users WHERE customer_id IS NOT NULL "
@@ -22,8 +23,13 @@ def upgrade() -> None:
         ).first()
     ):
         raise RuntimeError("Duplicate customer account associations require verified manual remediation.")
-    with op.batch_alter_table("users") as batch:
-        batch.create_unique_constraint("uq_users_customer_id", ["customer_id"])
+    already_enforced = not offline and any(
+        key["name"] == "uq_users_customer_id" and key["column_names"] == ["customer_id"]
+        for key in sa.inspect(connection).get_unique_constraints("users")
+    )
+    if not already_enforced:
+        with op.batch_alter_table("users") as batch:
+            batch.create_unique_constraint("uq_users_customer_id", ["customer_id"])
     op.create_table(
         "auth_sessions",
         sa.Column("id", sa.String(32), primary_key=True),

@@ -5,6 +5,7 @@ import { ApiError, cancelOrder, fetchOrderDetails, retryOrder } from "../api";
 import { queryKeys } from "../api/queryClient";
 import { FulfillmentCanvas } from "../components/FulfillmentCanvas";
 import { DeliveryTruckIllustration } from "../components/illustrations/LogisticsIllustrations";
+import { CustomerTracking } from "./CustomerTracking";
 import {
   Badge,
   Button,
@@ -158,6 +159,10 @@ export const OrderDetailsPage: React.FC<OrderDetailsPageProps> = ({
     details?.status &&
     CANCELLABLE_STATES.has(details.status);
   const isInFlight = details?.status ? !TERMINAL_OR_HOLD_STATES.has(details.status) : false;
+
+  if (userRole === "customer" && details) {
+    return <CustomerTracking order={details} refresh={() => void refetch()} refreshing={isFetching} onBack={onBack} />;
+  }
 
   return (
     <div className="space-y-5 animate-page-enter">

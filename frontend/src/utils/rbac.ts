@@ -7,6 +7,7 @@ export type NavPage =
   | "orders"
   | "create-order"
   | "catalog"
+  | "cart"
   | "inventory"
   | "fulfillment"
   | "fraud-review"
@@ -28,6 +29,7 @@ export const ALL_NAV_PAGES: NavPage[] = [
   "orders",
   "create-order",
   "catalog",
+  "cart",
   "inventory",
   "fulfillment",
   "fraud-review",
@@ -50,6 +52,7 @@ export const PAGE_ROLE_ALLOWLIST: Record<NavPage, UserRole[] | "PUBLIC"> = {
   orders: ["admin", "fraud_auditor", "customer"],
   "create-order": ["admin", "customer"],
   catalog: "PUBLIC",
+  cart: ["customer"],
   inventory: ["admin", "fraud_auditor"],
   fulfillment: ["admin", "fraud_auditor"],
   "fraud-review": ["admin", "fraud_auditor"],
@@ -110,6 +113,10 @@ export const PAGE_META: Record<NavPage, { title: string; subtitle: string }> = {
     title: "Product Catalog",
     subtitle: "Searchable hardware catalog with live stock indicators & quick add",
   },
+  cart: {
+    title: "Cart",
+    subtitle: "Review the items and quantities in your cart",
+  },
   inventory: {
     title: "Warehouse Inventory",
     subtitle: "Stock utilization, atomic reservation ledger & authorized restock",
@@ -143,7 +150,7 @@ export const PAGE_META: Record<NavPage, { title: string; subtitle: string }> = {
     subtitle: "Interactive stage canvas, itemized ledger & status timeline",
   },
   agents: {
-    title: "Agent Telemetry",
+    title: "Agent Studio",
     subtitle: "Agent execution metrics, latency stats & registered tool schemas",
   },
   "system-health": {

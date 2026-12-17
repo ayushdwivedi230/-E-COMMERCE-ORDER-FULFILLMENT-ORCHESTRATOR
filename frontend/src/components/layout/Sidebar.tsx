@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { canAccessPage, getDefaultPageForRole, type NavPage } from "../../utils/rbac";
 import { OrderFlowLogo } from "./OrderFlowLogo";
+import type { StreamStatus } from "./WorkspaceStatus";
 
 interface NavItem {
   id: NavPage;
@@ -40,7 +41,7 @@ interface SidebarProps {
   currentPage: NavPage;
   onNavigate: (page: NavPage) => void;
   heldCount?: number;
-  isConnected: boolean;
+  stream: StreamStatus;
   collapsed: boolean;
   onToggleCollapse: () => void;
   userRole?: string | null;
@@ -50,12 +51,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentPage,
   onNavigate,
   heldCount = 0,
-  isConnected,
+  stream,
   collapsed,
   onToggleCollapse,
   userRole,
 }) => {
   const isAuditor = userRole === "fraud_auditor";
+  const isConnected = stream === "Connected";
   const isCustomer = userRole === "customer";
 
   const allGroups: NavGroup[] = isCustomer
@@ -135,7 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           items: [
             { id: "worker-queue", label: "Worker & Outbox", icon: Layers },
             { id: "audit-logs", label: "Audit Logs", icon: ScrollText },
-            { id: "agents", label: "Agent Telemetry", icon: Bot },
+            { id: "agents", label: "Agent Studio", icon: Bot },
             { id: "system-health", label: "System Health", icon: Activity },
             { id: "settings", label: "Settings", icon: Settings },
           ],
@@ -161,7 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onNavigate(getDefaultPageForRole(userRole))}
           className="flex items-center text-left focus:outline-none cursor-pointer"
         >
-          <OrderFlowLogo compact={collapsed} onDark />
+          <OrderFlowLogo compact={collapsed} />
         </button>
         {!collapsed && (
           <button
@@ -209,21 +211,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="button"
                     onClick={() => onNavigate(item.id)}
                     title={collapsed ? item.label : undefined}
+                    aria-current={active ? "page" : undefined}
                     className={`w-full h-9 px-2.5 rounded-[7px] flex items-center justify-between text-[13px] transition-colors cursor-pointer ${active
-                        ? "bg-blue-600/25 text-white border border-blue-400/35 font-semibold shadow-sm"
-                        : "text-slate-300 hover:bg-[var(--bg-sidebar-elevated)] hover:text-white border border-transparent font-medium"
+                        ? "bg-[var(--accent-tint)] text-[var(--accent-primary)] font-semibold"
+                        : "text-[var(--text-sidebar)] hover:bg-[var(--bg-sidebar-elevated)] font-medium"
                       }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon
-                        className={`w-4 h-4 shrink-0 ${active ? "text-blue-300" : "text-slate-400"
+                        className={`w-4 h-4 shrink-0 ${active ? "text-[var(--accent-primary)]" : "text-[var(--text-sidebar-muted)]"
                           }`}
                       />
                       {!collapsed && <span className="truncate">{item.label}</span>}
                     </span>
 
                     {!collapsed && item.badge !== undefined && (
-                      <span className="px-1.5 py-0.5 rounded-[4px] bg-amber-500/20 text-amber-300 border border-amber-400/30 font-mono text-[11px] font-semibold tabular-nums">
+                      <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--status-warning-bg)] text-[var(--status-warning)] border border-[var(--status-warning-border)] font-mono text-[11px] font-semibold tabular-nums">
                         {item.badge}
                       </span>
                     )}
@@ -240,19 +243,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!collapsed ? (
           <>
             <span className="text-[var(--text-sidebar-muted)] font-medium">Event Stream</span>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-200">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-sidebar)]">
               <span
                 className={`w-2 h-2 rounded-full ${isConnected ? "bg-emerald-400" : "bg-amber-400"
                   }`}
               />
-              {isConnected ? "Live WS" : "Polling"}
+              {stream}
             </span>
           </>
         ) : (
           <span
             className={`w-2 h-2 rounded-full mx-auto ${isConnected ? "bg-emerald-400" : "bg-amber-400"
               }`}
-            title={isConnected ? "Event Stream Live" : "Adaptive Polling"}
+            title={stream}
           />
         )}
       </div>
