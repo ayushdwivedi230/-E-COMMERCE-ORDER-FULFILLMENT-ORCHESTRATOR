@@ -95,7 +95,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const isCustomer = userRole === "customer";
 
   const [step, setStep] = useState<number>(initialItems?.length ? 3 : 1);
-  const [execMode, setExecMode] = useState<"sync" | "async">("sync");
+  const [selectedExecMode, setExecMode] = useState<"sync" | "async">("sync");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     userCustomerId || "CUST-001",
   );
@@ -115,6 +115,8 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
   const [asyncAccepted, setAsyncAccepted] = useState<AsyncOrderAccepted | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { data: capabilities } = useQuery({ queryKey: queryKeys.capabilities, queryFn: fetchAuthCapabilities });
+  const asyncEnabled = capabilities?.async_order_processing === true;
+  const execMode = asyncEnabled ? selectedExecMode : "sync";
   const demo = capabilities?.demo_mode === true;
 
   const { data: products = [] } = useQuery({
@@ -820,9 +822,11 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
                       <option value="sync">
                         {isStaff ? "Instant Synchronous (/process)" : "Instant Confirmation"}
                       </option>
-                      <option value="async">
-                        {isStaff ? "Background Worker Queue (202 Accepted)" : "Standard Background Fulfillment"}
-                      </option>
+                      {asyncEnabled && (
+                        <option value="async">
+                          {isStaff ? "Background Worker Queue (202 Accepted)" : "Standard Background Fulfillment"}
+                        </option>
+                      )}
                     </Select>
                   </div>
                 </div>

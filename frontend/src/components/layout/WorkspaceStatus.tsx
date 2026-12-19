@@ -32,7 +32,7 @@ export function WorkspaceStatus({ role, stream }: { role?: string; stream: Strea
   const broker = dependency(readiness.data?.checks.redis);
   const workerProbe = worker.data?.services.find((service) => service.name === "Celery Workers");
   const workers = role !== "admin" ? "Admin access required" : worker.isError ? "Unknown" :
-    workerProbe?.status === "OPERATIONAL" ? workerProbe.detail : workerProbe?.status === "UNAVAILABLE" ? "Unavailable" :
+    workerProbe?.status === "DISABLED" ? workerProbe.detail : workerProbe?.status === "OPERATIONAL" ? workerProbe.detail : workerProbe?.status === "UNAVAILABLE" ? "Unavailable" :
       workerProbe?.status === "DEGRADED" ? workerProbe.detail : "Checking";
   const synchronized = liveness.dataUpdatedAt
     ? new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(liveness.dataUpdatedAt)

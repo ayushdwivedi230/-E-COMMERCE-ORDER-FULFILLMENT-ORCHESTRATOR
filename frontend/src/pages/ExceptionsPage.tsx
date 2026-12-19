@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, RefreshCw, RotateCcw, ShieldAlert, XCircle } from "lucide-react";
-import { ApiError, cancelOrder, fetchOrdersPaginated, retryOrder } from "../api";
+import { ApiError, cancelOrder, fetchAuthCapabilities, fetchOrdersPaginated, retryOrder } from "../api";
 import { queryKeys } from "../api/queryClient";
 import type { OrderSummary } from "../types";
 import {
@@ -42,6 +42,11 @@ export const ExceptionsPage: React.FC<ExceptionsPageProps> = ({
   const { pushToast } = useToast();
   const qc = useQueryClient();
   const isAdmin = userRole === "admin";
+  const { data: capabilities } = useQuery({
+    queryKey: queryKeys.capabilities,
+    queryFn: fetchAuthCapabilities,
+    enabled: isAdmin,
+  });
 
   const [category, setCategory] = useState<string>(EXCEPTION_ALL);
   const [search, setSearch] = useState("");
@@ -177,7 +182,7 @@ export const ExceptionsPage: React.FC<ExceptionsPageProps> = ({
               Fraud Console
             </Button>
           )}
-          {isAdmin && r.status === "RETRYING" && (
+          {isAdmin && capabilities?.async_order_processing && r.status === "RETRYING" && (
             <Button
               size="sm"
               variant="secondary"

@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = ""
     CELERY_RESULT_BACKEND: str = ""
+    ASYNC_ORDER_PROCESSING_ENABLED: bool = True
     CELERY_TASK_ALWAYS_EAGER: bool = False
     ORDER_MAX_RETRIES: int = 3
     ORDER_RETRY_BACKOFF_SECONDS: int = 2

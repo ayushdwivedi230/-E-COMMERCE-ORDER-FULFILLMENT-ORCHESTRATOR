@@ -364,4 +364,8 @@ def get_me(current_user: User = Depends(get_current_user)) -> dict[str, object]:
 
 @router.get("/capabilities")
 def get_auth_capabilities() -> dict[str, object]:
-    return {"demo_mode": settings.is_demo_enabled, "environment": settings.APP_ENV}
+    return {
+        "demo_mode": settings.is_demo_enabled,
+        "environment": settings.APP_ENV,
+        "async_order_processing": settings.ASYNC_ORDER_PROCESSING_ENABLED,
+    }

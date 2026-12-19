@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, RefreshCw, RotateCcw, WifiOff, XCircle } from "lucide-react";
-import { ApiError, cancelOrder, fetchOrderDetails, retryOrder } from "../api";
+import { ApiError, cancelOrder, fetchAuthCapabilities, fetchOrderDetails, retryOrder } from "../api";
 import { queryKeys } from "../api/queryClient";
 import { FulfillmentCanvas } from "../components/FulfillmentCanvas";
 import { DeliveryTruckIllustration } from "../components/illustrations/LogisticsIllustrations";
@@ -66,6 +66,11 @@ export const OrderDetailsPage: React.FC<OrderDetailsPageProps> = ({
 
   const isStaff = userRole === "admin" || userRole === "fraud_auditor";
   const isAdmin = userRole === "admin";
+  const { data: capabilities } = useQuery({
+    queryKey: queryKeys.capabilities,
+    queryFn: fetchAuthCapabilities,
+    enabled: isAdmin,
+  });
 
   const {
     data: details,
@@ -153,7 +158,7 @@ export const OrderDetailsPage: React.FC<OrderDetailsPageProps> = ({
       (error.message.toLowerCase().includes("authentication") ||
         error.message.toLowerCase().includes("access denied"));
 
-  const canRetry = isAdmin && details?.status === "RETRYING";
+  const canRetry = isAdmin && capabilities?.async_order_processing && details?.status === "RETRYING";
   const canCancel =
     (isAdmin || userRole === "customer") &&
     details?.status &&

@@ -324,6 +324,33 @@ def test_customer_views_keep_internal_risk_details_private(browser, db_session):
     assert "Internal review evidence" not in response.text
 
 
+def test_sync_only_checkout_rejects_background_submission_before_creating_an_order(browser, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "ASYNC_ORDER_PROCESSING_ENABLED", False)
+    assert browser.get("/api/auth/capabilities").json()["async_order_processing"] is False
+
+    before = len(db_session.scalars(select(Order.id)).all())
+    response = browser.post(
+        "/api/orders",
+        headers={**_bearer(_login(browser)), "Idempotency-Key": uuid4().hex},
+        json={
+            "customer_id": "CUST-001",
+            "items": [{"sku": "SKU-001", "quantity": 1}],
+            "shipping_address": {
+                "street": "100 Main St",
+                "city": "Portland",
+                "state": "OR",
+                "postal_code": "97201",
+                "country": "US",
+            },
+            "payment_information": {"payment_method": "MANUAL"},
+        },
+    )
+
+    assert response.status_code == 503
+    assert "immediate checkout" in response.json()["detail"]
+    assert len(db_session.scalars(select(Order.id)).all()) == before
+
+
 def test_order_stream_enforces_origin_session_and_order_ownership(browser, db_session):
     login = _login(browser)
     token = login.json()["access_token"]

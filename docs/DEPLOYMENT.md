@@ -9,8 +9,9 @@ The inspected production services are `ecommerce-frontend` and `ecommerce-backen
 | Setting | Required value or source |
 | --- | --- |
 | Backend `APP_ENV` / `DEBUG` | `production` / `false` |
-| Backend `DATABASE_URL` | The existing Render PostgreSQL internal URL. Confirm any `ECOMMERCE_DATABASE_URL` override points to the same intended database. |
-| Backend and worker `REDIS_URL` | The appropriate private Redis-compatible Render Key Value endpoint. Verify that an authenticated worker is running and responds to probes. |
+| Backend `DATABASE_URL` | The direct Neon PostgreSQL connection for the `orderflow` database with TLS. Store it as a Render secret. |
+| Backend `REDIS_URL` | The authenticated internal Oregon URL for `ecommerce-redis`. |
+| Backend `ASYNC_ORDER_PROCESSING_ENABLED` | `false` for the Free rollout. Immediate checkout works, background submissions and retries are disabled, and admins can relay pending outbox records manually. |
 | Backend `JWT_SECRET_KEY` | A generated Render secret of at least 32 characters. |
 | Backend `CORS_ORIGINS` | `https://ecommerce-frontend-jv3b.onrender.com` for the existing site. Include any authorized custom HTTPS domains as explicit comma-separated origins. |
 | Backend `AUTH_COOKIE_CROSS_SITE` | `true` for the existing split origins. For reliable persistent cookies, deploy the frontend and API under the same registrable domain or behind a same-origin HTTPS proxy. |
@@ -19,7 +20,7 @@ The inspected production services are `ecommerce-frontend` and `ecommerce-backen
 | Frontend build and publish | `cd frontend && npm ci && npm run build`, publish `frontend/dist`, rewrite `/*` to `/index.html`. |
 | Health endpoints | Use `/health` for process liveness and test `/ready` separately for PostgreSQL schema and broker readiness. |
 
-The repository Blueprint derives the frontend API URL from its corresponding API service and prompts for the frontend’s origin. The existing services use their actual dashboard values above. Edit settings on the service already serving traffic and confirm the deployed source commit. Rebuild the frontend after changing its environment variable.
+The repository Blueprint derives the frontend API URL from its corresponding API service and prompts for the frontend’s origin. The existing services use their actual dashboard values above. Neon and Redis secrets are maintained in the existing backend environment. The Blueprint contains only the existing free web service and static site. Deploy the backend first and confirm `/ready` before deploying the frontend from the same commit.
 
 ### Repair a legacy database
 
@@ -40,7 +41,7 @@ Keep the production frontend and API on compatible commits. The new browser reli
 
 ## CI release reference
 
-OrderFlow deploys continuously to GitHub Container Registry (`ghcr.io`) and Render via `.github/workflows/cd.yml`. Tag pushes (`v*`) create versioned GitHub Releases automatically via `.github/workflows/release.yml`.
+The separate CD workflow publishes to GitHub Container Registry (`ghcr.io`) and can trigger a Render deploy when dispatched manually. Tag pushes (`v*`) create versioned GitHub Releases automatically via `.github/workflows/release.yml`.
 
 ---
 
@@ -65,7 +66,7 @@ Configure two GitHub Environments under **Settings → Environments**: `staging`
 
 1. **Build & Push GHCR Images:** Builds multi-stage Docker images for `backend/Dockerfile` and `frontend/Dockerfile` with GitHub Actions layer caching (`cache-from: type=gha`), pushing `:sha-<commit>` and `:latest`.
 2. **Pre-Deploy Migration Gate:** Runs `alembic upgrade head` against `PRODUCTION_DATABASE_URL` before rolling application containers.
-3. **Render Service Rollout:** Calls `RENDER_DEPLOY_HOOK_URL` to deploy the updated `api`, `worker`, `redis`, and `frontend` services defined in [`render.yaml`](../render.yaml).
+3. **Render Service Rollout:** Calls `RENDER_DEPLOY_HOOK_URL` to deploy the configured service.
 4. **Post-Deploy Live Smoke Test:** Executes [`scripts/smoke_test.py`](../scripts/smoke_test.py) checking `/health`, `/ready`, `/api/auth/login`, and dispatching an end-to-end test order (`DISPATCHED`). Any non-200 check fails the workflow immediately.
 
 ---

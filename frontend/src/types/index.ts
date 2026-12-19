@@ -376,6 +376,7 @@ export interface RunLogSummary {
 export interface AuthCapabilities {
   demo_mode: boolean;
   environment: string;
+  async_order_processing: boolean;
 }
 
 export interface AuditEventRecord {

@@ -34,6 +34,12 @@ router = APIRouter(tags=["Operations"])
 logger = logging.getLogger("orderflow.operations")
 
 
+def _order_execution_mode() -> str:
+    if not settings.ASYNC_ORDER_PROCESSING_ENABLED:
+        return "SYNCHRONOUS"
+    return "EAGER_INLINE" if settings.CELERY_TASK_ALWAYS_EAGER else "CELERY_REDIS"
+
+
 def _extract_correlation_id(order: Optional[Order]) -> Optional[str]:
     if order is None or not order.payload_json:
         return None
@@ -198,7 +204,9 @@ def get_operations_queue(
 
     redis_queue_depth: Optional[int] = None
     celery_workers_online: Optional[int] = None
-    if not (settings.CELERY_TASK_ALWAYS_EAGER and settings.APP_ENV.lower() in {"test", "testing"}):
+    if settings.ASYNC_ORDER_PROCESSING_ENABLED and not (
+        settings.CELERY_TASK_ALWAYS_EAGER and settings.APP_ENV.lower() in {"test", "testing"}
+    ):
         try:
             import redis
 
@@ -225,7 +233,9 @@ def get_operations_queue(
             {
                 "task_id": _extract_correlation_id(o) or f"ORD-JOB-{o.id}",
                 "order_id": o.id,
-                "task_type": "orderflow.process_order_async",
+                "task_type": (
+                    "orderflow.process_order_async" if settings.ASYNC_ORDER_PROCESSING_ENABLED else "orderflow.process"
+                ),
                 "status": o.status,
                 "attempt_count": (o.retry_count or 0) + 1,
                 "retry_count": o.retry_count or 0,
@@ -267,7 +277,7 @@ def get_operations_queue(
             "outbox_published": outbox_published,
             "redis_queue_depth": redis_queue_depth,
             "celery_workers_online": celery_workers_online,
-            "execution_mode": "EAGER_INLINE" if settings.CELERY_TASK_ALWAYS_EAGER else "CELERY_REDIS",
+            "execution_mode": _order_execution_mode(),
         },
         "jobs": jobs,
         "outbox_events": outbox_events,
@@ -308,12 +318,13 @@ def get_operations_health_summary(
 
     redis_status = "UNAVAILABLE"
     redis_latency_ms: Optional[float] = None
-    celery_status = "UNAVAILABLE"
+    celery_status = "UNAVAILABLE" if settings.ASYNC_ORDER_PROCESSING_ENABLED else "DISABLED"
     celery_workers = 0
 
     if settings.CELERY_TASK_ALWAYS_EAGER and settings.APP_ENV.lower() in {"test", "testing"}:
         redis_status = "OPERATIONAL"
-        celery_status = "OPERATIONAL"
+        if settings.ASYNC_ORDER_PROCESSING_ENABLED:
+            celery_status = "OPERATIONAL"
     else:
         tr = time.perf_counter()
         try:
@@ -323,9 +334,9 @@ def get_operations_health_summary(
             if client.ping():
                 redis_status = "OPERATIONAL"
                 redis_latency_ms = round((time.perf_counter() - tr) * 1000, 2)
-                if settings.CELERY_TASK_ALWAYS_EAGER:
+                if settings.ASYNC_ORDER_PROCESSING_ENABLED and settings.CELERY_TASK_ALWAYS_EAGER:
                     celery_status = "DEGRADED"
-                else:
+                elif settings.ASYNC_ORDER_PROCESSING_ENABLED:
                     try:
                         pings = celery_app.control.inspect(timeout=0.4).ping()
                         if isinstance(pings, dict) and len(pings) > 0:
@@ -337,11 +348,24 @@ def get_operations_health_summary(
                         celery_status = "UNKNOWN"
         except Exception:
             redis_status = "UNAVAILABLE"
-            celery_status = "DEGRADED" if settings.CELERY_TASK_ALWAYS_EAGER else "UNAVAILABLE"
+            if settings.ASYNC_ORDER_PROCESSING_ENABLED and settings.CELERY_TASK_ALWAYS_EAGER:
+                celery_status = "DEGRADED"
 
+    celery_details = {
+        "DISABLED": "Synchronous checkout",
+        "DEGRADED": "Eager fallback mode",
+        "OPERATIONAL": "Eager test execution",
+        "UNAVAILABLE": "No worker ping response",
+        "UNKNOWN": "Worker status unavailable",
+    }
     pending_outbox = db.query(OutboxEvent).filter(OutboxEvent.status == "PENDING").count()
     failed_outbox = db.query(OutboxEvent).filter(OutboxEvent.status == "FAILED").count()
     outbox_status = "DEGRADED" if (failed_outbox > 0 or pending_outbox > 20) else "OPERATIONAL"
+
+    outbox_detail = f"{pending_outbox} pending · {failed_outbox} failed"
+    if not settings.ASYNC_ORDER_PROCESSING_ENABLED:
+        outbox_status = "MANUAL"
+        outbox_detail += " · Manual relay"
 
     total_orders = db.query(Order).count()
     dispatched_orders = db.query(Order).filter(Order.status == OrderStatus.DISPATCHED.value).count()
@@ -359,7 +383,7 @@ def get_operations_health_summary(
     return {
         "checked_at": checked_at,
         "environment": settings.APP_ENV,
-        "execution_mode": "EAGER_INLINE" if settings.CELERY_TASK_ALWAYS_EAGER else "CELERY_REDIS",
+        "execution_mode": _order_execution_mode(),
         "grafana_url": settings.GRAFANA_URL.strip() or None,
         "services": [
             {"name": "FastAPI API", "status": "OPERATIONAL", "latency_ms": 0.5, "detail": f"Env: {settings.APP_ENV}"},
@@ -379,15 +403,13 @@ def get_operations_health_summary(
                 "name": "Celery Workers",
                 "status": celery_status,
                 "latency_ms": None,
-                "detail": f"{celery_workers} active worker(s)"
-                if celery_workers > 0
-                else ("Eager fallback mode" if settings.CELERY_TASK_ALWAYS_EAGER else "No worker ping response"),
+                "detail": f"{celery_workers} active worker(s)" if celery_workers > 0 else celery_details[celery_status],
             },
             {
                 "name": "Outbox Relay",
                 "status": outbox_status,
                 "latency_ms": None,
-                "detail": f"{pending_outbox} pending · {failed_outbox} failed",
+                "detail": outbox_detail,
             },
         ],
         "metrics": {

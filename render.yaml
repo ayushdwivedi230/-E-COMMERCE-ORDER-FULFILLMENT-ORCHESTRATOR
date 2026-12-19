@@ -1,100 +1,49 @@
-# OrderFlow Fulfillment Orchestrator — Render Blueprint
+# Existing OrderFlow Render Free services. PostgreSQL runs on Neon.
 services:
-  # 1. FastAPI Backend Web Service (REST + WebSockets)
   - type: web
-    name: orderflow-api
-    env: python
+    name: ecommerce-backend
+    runtime: python
     region: oregon
-    plan: starter
+    plan: free
     buildCommand: pip install --no-cache-dir -r backend/requirements.txt
     startCommand: alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 4096
     healthCheckPath: /health
-    autoDeploy: false
+    autoDeployTrigger: "off"
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.10
       - key: APP_ENV
         value: production
       - key: DEBUG
+        value: "false"
+      - key: ASYNC_ORDER_PROCESSING_ENABLED
         value: "false"
       - key: AUTH_COOKIE_CROSS_SITE
         value: "true"
       - key: CORS_ORIGINS
         sync: false
       - key: JWT_SECRET_KEY
-        generateValue: true
+        sync: false
       - key: ENABLE_LLM_REASONING
         value: "false"
       - key: REDIS_URL
-        fromService:
-          type: redis
-          name: orderflow-redis
-          property: connectionString
+        sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: orderflow-db
-          property: connectionString
+        sync: false
 
-  # 2. Celery Background Worker + Outbox Beat Scheduler
-  - type: worker
-    name: orderflow-worker
-    env: python
-    region: oregon
-    plan: starter
-    buildCommand: pip install --no-cache-dir -r backend/requirements.txt
-    startCommand: celery -A backend.app.worker.celery_app worker -B --loglevel=info --concurrency=2
-    envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.10
-      - key: APP_ENV
-        value: production
-      - key: DEBUG
-        value: "false"
-      - key: ENABLE_LLM_REASONING
-        value: "false"
-      - key: JWT_SECRET_KEY
-        fromService:
-          type: web
-          name: orderflow-api
-          envVarKey: JWT_SECRET_KEY
-      - key: REDIS_URL
-        fromService:
-          type: redis
-          name: orderflow-redis
-          property: connectionString
-      - key: DATABASE_URL
-        fromDatabase:
-          name: orderflow-db
-          property: connectionString
-
-  # 3. Managed Redis Broker
-  - type: redis
-    name: orderflow-redis
-    region: oregon
-    plan: free
-    ipAllowList: []
-
-  # 4. React + TypeScript Frontend Static Site
   - type: web
-    name: orderflow-frontend
-    env: static
-    autoDeploy: false
+    name: ecommerce-frontend
+    runtime: static
+    autoDeployTrigger: "off"
     buildCommand: test -n "$VITE_API_URL" && cd frontend && npm ci && npm run build
     staticPublishPath: frontend/dist
     envVars:
       - key: VITE_API_URL
         fromService:
           type: web
-          name: orderflow-api
+          name: ecommerce-backend
           envVarKey: RENDER_EXTERNAL_URL
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
-
-databases:
-  - name: orderflow-db
-    region: oregon
-    plan: free
-    databaseName: ecommerce
-    user: ecommerce_user

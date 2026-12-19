@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.customer import Customer
@@ -128,6 +129,14 @@ def _execute_order_submission(
     return OrderState.model_validate_json(response_body)
 
 
+def _require_async_order_processing() -> None:
+    if not settings.ASYNC_ORDER_PROCESSING_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Background order processing is disabled. Use immediate checkout to place an order.",
+        )
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 def create_order(
     request: ProcessOrderRequest,
@@ -136,6 +145,7 @@ def create_order(
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Accept an order asynchronously (202 Accepted) and dispatch background worker processing."""
+    _require_async_order_processing()
     if not isinstance(idempotency_key, str) or not idempotency_key.strip():
         raise HTTPException(
             status_code=422,
@@ -630,6 +640,7 @@ def retry_retrying_order(
     current_user: User = Depends(require_roles("admin")),
 ) -> dict[str, Any]:
     """Re-dispatch a background retry ONLY for orders legally in RETRYING state."""
+    _require_async_order_processing()
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
