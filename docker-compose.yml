@@ -44,7 +44,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-docker-dev-secret-key-min-32-chars-ok}
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}
       ENABLE_LLM_REASONING: ${ENABLE_LLM_REASONING:-true}
-    command: ["sh", "-c", "alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --ws-max-size 4096"]
     ports:
       - "8000:8000"
     healthcheck:

@@ -1,149 +1,728 @@
 import type {
-  OrderState,
-  Product,
+  AgentsTelemetryResponse,
+  AnalyticsOverviewResponse,
+  AppNotification,
+  AsyncOrderAccepted,
+  AuditEventRecord,
+  AuditEventsPageResponse,
+  AuthCapabilities,
+  AuthSession,
   Customer,
   CustomerHistoryStats,
-  OrderSummary,
   DashboardAnalytics,
-  AgentsTelemetryResponse,
   FullOrderDetails,
   HeldOrder,
+  OperationsHealthSummary,
+  OperationsQueueResponse,
+  OrderState,
+  OrderSummary,
+  OrdersPageResponse,
+  Product,
+  ProductReservationsResponse,
+  RunLogSummary,
+  SystemHealthResponse,
+  SystemReadyResponse,
 } from "../types";
+import { apiConfiguration } from "./config";
 
-const API_BASE = import.meta.env.VITE_API_URL
-  ? `${import.meta.env.VITE_API_URL.replace(/\/$/, "")}/api`
-  : "http://localhost:8000/api";
+export const ROOT_BASE = apiConfiguration.origin ?? "";
+
+const API_BASE = `${ROOT_BASE}/api`;
+const DEFAULT_TIMEOUT_MS = 15_000;
 
 const TOKEN_STORAGE_KEY = "orderflow_access_token";
+const REFRESH_STORAGE_KEY = "orderflow_refresh_token";
+const SESSION_STORAGE_KEY = "orderflow_session_meta";
+const SESSION_HEADERS = { "X-OrderFlow-Session": "1" };
+type SessionMetadata = Omit<AuthSession, "access_token">;
+let accessToken: string | null = null;
+let sessionMetadata: SessionMetadata | null = null;
+
+export const SESSION_UPDATED_EVENT = "orderflow:session-updated";
+export const SESSION_EXPIRED_EVENT = "orderflow:session-expired";
+
+export class ApiError extends Error {
+  status: number;
+  isNetworkError: boolean;
+  isTimeout: boolean;
+
+  constructor(
+    message: string,
+    opts: { status?: number; isNetworkError?: boolean; isTimeout?: boolean } = {},
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = opts.status ?? 0;
+    this.isNetworkError = Boolean(opts.isNetworkError);
+    this.isTimeout = Boolean(opts.isTimeout);
+  }
+}
+
+export function isTransientHttpError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    if (err.isNetworkError || err.isTimeout) return true;
+    return err.status >= 500;
+  }
+  return false;
+}
+
+function notifySessionEvent(name: string): void {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.dispatchEvent === "function" &&
+    typeof CustomEvent === "function"
+  ) {
+    window.dispatchEvent(new CustomEvent(name));
+  }
+}
 
 export function setAuthToken(token: string | null): void {
-  if (typeof window === "undefined") return;
-  if (token) {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } else {
-    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-  }
+  accessToken = token;
+  if (!token) sessionMetadata = null;
+  notifySessionEvent(SESSION_UPDATED_EVENT);
+}
+
+export function setStoredSession(session: AuthSession | null): void {
+  sessionMetadata = session && { role: session.role, email: session.email, customer_id: session.customer_id ?? null };
+  setAuthToken(session?.access_token ?? null);
+}
+
+export function getStoredSession(): SessionMetadata | null {
+  return sessionMetadata;
 }
 
 export function getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const token = typeof window !== "undefined" ? window.localStorage.getItem(TOKEN_STORAGE_KEY) : null;
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : extra;
+  return accessToken ? { ...extra, Authorization: `Bearer ${accessToken}` } : extra;
 }
 
-export async function loginAccount(email: string, password: string): Promise<{ access_token: string; role: string }> {
-  const res = await fetch(`${API_BASE}/auth/login`, {
+export function createIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function mapStatusMessage(status: number, rawDetail: string | undefined, fallback: string): string {
+  const cleanDetail =
+    rawDetail && rawDetail.length < 320 && !rawDetail.includes("Traceback")
+      ? rawDetail
+      : undefined;
+
+  switch (status) {
+    case 400:
+      return cleanDetail || "Bad request. Verify the submitted parameters.";
+    case 401:
+      return cleanDetail || "Authentication required or session expired. Please sign in again.";
+    case 403:
+      return cleanDetail || "Access denied. Your current role does not permit this operation.";
+    case 404:
+      return cleanDetail || "Requested record was not found.";
+    case 409:
+      return cleanDetail || "Conflict: record state changed concurrently or violates idempotency.";
+    case 413:
+      return "Request payload exceeds server limit (1 MiB).";
+    case 422:
+      return cleanDetail || "Validation error. Check required fields and numeric constraints.";
+    case 429:
+      return "Rate limit exceeded. Wait briefly before retrying.";
+    default:
+      if (status >= 500) {
+        return "Service encountered an internal error. Check System Health or retry safely.";
+      }
+      return cleanDetail || fallback;
+  }
+}
+
+async function parseError(res: Response, fallback: string): Promise<ApiError> {
+  const errorData = await res.json().catch(() => ({}));
+  const rawDetail =
+    typeof errorData?.detail === "string"
+      ? errorData.detail
+      : Array.isArray(errorData?.detail) && errorData.detail[0]?.msg
+        ? String(errorData.detail[0].msg)
+        : undefined;
+  return new ApiError(mapStatusMessage(res.status, rawDetail, fallback), { status: res.status });
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+async function attemptTokenRefresh(notifyExpiry = true): Promise<boolean> {
+  if (apiConfiguration.problem) return false;
+  if (refreshPromise) return refreshPromise;
+  const expectedIdentity = sessionMetadata?.email;
+  const refresh = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers: SESSION_HEADERS,
+        credentials: "include",
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        if (res.status === 401 && accessToken) {
+          setAuthToken(null);
+          if (notifyExpiry) notifySessionEvent(SESSION_EXPIRED_EVENT);
+        }
+        return false;
+      }
+      const nextSession: AuthSession = await res.json();
+      if (expectedIdentity && expectedIdentity !== nextSession.email) {
+        setAuthToken(null);
+        if (notifyExpiry) notifySessionEvent(SESSION_EXPIRED_EVENT);
+        return false;
+      }
+      setStoredSession(nextSession);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  refreshPromise = withSessionLock(refresh).finally(() => { refreshPromise = null; });
+  return refreshPromise;
+}
+
+function withSessionLock<T>(operation: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request("orderflow-browser-session", operation);
+  }
+  return operation();
+}
+
+export function restoreSession(): Promise<boolean> {
+  window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  window.localStorage.removeItem(REFRESH_STORAGE_KEY);
+  window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  return attemptTokenRefresh(false);
+}
+
+interface RequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  auth?: boolean;
+  sessionCookie?: boolean;
+  acceptDegraded?: boolean;
+  fallbackError?: string;
+}
+
+async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Response> {
+  const {
+    method = "GET",
+    headers = {},
+    body,
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    auth = true,
+    sessionCookie = false,
+    acceptDegraded = false,
+    fallbackError = "Request failed",
+  } = opts;
+  if (apiConfiguration.problem) throw new ApiError(apiConfiguration.problem);
+
+  const execOnce = async (): Promise<Response> => {
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort("timeout"), timeoutMs);
+    const onCallerAbort = () => controller.abort(signal?.reason);
+
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timeoutHandle);
+        throw new DOMException("Aborted", "AbortError");
+      }
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+
+    try {
+      const mergedHeaders = auth ? getAuthHeaders(headers) : headers;
+      return await fetch(url, {
+        method,
+        headers: mergedHeaders,
+        body,
+        signal: controller.signal,
+        ...(sessionCookie ? { credentials: "include" as const } : {}),
+      });
+    } catch {
+      if (controller.signal.reason === "timeout") {
+        throw new ApiError("Request timed out while waiting for OrderFlow API.", { isTimeout: true });
+      }
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      throw new ApiError(
+        "Unable to reach OrderFlow API. Verify backend availability or network connection.",
+        { isNetworkError: true },
+      );
+    } finally {
+      clearTimeout(timeoutHandle);
+      if (signal) signal.removeEventListener("abort", onCallerAbort);
+    }
+  };
+
+  const requestToken = accessToken;
+  const requestEmail = sessionMetadata?.email;
+  let res = await execOnce();
+  if (res.status === 401 && auth && requestToken && accessToken && sessionMetadata?.email === requestEmail) {
+    const replayable = method === "GET" || method === "HEAD" ||
+      Object.keys(headers).some((key) => key.toLowerCase() === "idempotency-key");
+    const refreshed = requestToken !== accessToken || await attemptTokenRefresh();
+    if (refreshed && replayable && sessionMetadata?.email === requestEmail) res = await execOnce();
+  }
+
+  if (!res.ok && !(acceptDegraded && res.status === 503)) {
+    throw await parseError(res, fallbackError);
+  }
+  return res;
+}
+
+export async function loginAccount(email: string, password: string): Promise<AuthSession> {
+  return withSessionLock(async () => {
+    const res = await apiRequest(`${API_BASE}/auth/login`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ email, password }),
+      fallbackError: "Invalid email or password",
+    });
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
+  });
+}
+
+export async function registerAccount(
+  email: string,
+  fullName: string,
+  password: string,
+): Promise<AuthSession> {
+  return withSessionLock(async () => {
+    const res = await apiRequest(`${API_BASE}/auth/register`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ email, full_name: fullName, password }),
+      fallbackError: "Account registration failed",
+    });
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
+  });
+}
+
+export async function logoutAccount(allDevices = false): Promise<void> {
+  const identity = sessionMetadata?.email;
+  await withSessionLock(async () => {
+    if (allDevices && (!accessToken || identity !== sessionMetadata?.email)) {
+      throw new ApiError("Sign in again before revoking other devices.");
+    }
+    await apiRequest(`${API_BASE}/auth/${allDevices ? "logout-all" : "logout"}`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: allDevices ? getAuthHeaders(SESSION_HEADERS) : SESSION_HEADERS,
+    });
+    setAuthToken(null);
+  });
+}
+
+export async function fetchOrderStreamTicket(): Promise<string> {
+  const res = await apiRequest(`${API_BASE}/auth/ws-ticket`, { method: "POST" });
+  const data: { ticket: string } = await res.json();
+  return data.ticket;
+}
+
+export type AccountActionKind = "customer_invite" | "password_reset";
+
+export async function redeemAccountAction(
+  action: AccountActionKind,
+  token: string,
+  password: string,
+): Promise<AuthSession | null> {
+  return withSessionLock(async () => {
+    const endpoint = action === "customer_invite" ? "accept-invitation" : "password-reset";
+    const res = await apiRequest(`${API_BASE}/auth/${endpoint}`, {
+      method: "POST",
+      auth: false,
+      sessionCookie: true,
+      headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+      body: JSON.stringify({ token, password }),
+      fallbackError: "Unable to use this account link.",
+    });
+    if (action === "password_reset") return null;
+    const data: AuthSession = await res.json();
+    setStoredSession(data);
+    return data;
+  });
+}
+
+export async function fetchAuthCapabilities(): Promise<AuthCapabilities> {
+  const res = await apiRequest(`${API_BASE}/auth/capabilities`, {
+    auth: false,
+    fallbackError: "Failed to check workspace capabilities",
+  });
+  return res.json();
+}
+
+export async function fetchProducts(params?: {
+  q?: string;
+  stock_status?: string;
+  category?: string;
+  signal?: AbortSignal;
+}): Promise<Product[]> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  if (params?.stock_status && params.stock_status !== "ALL") {
+    qs.set("stock_status", params.stock_status);
+  }
+  if (params?.category && params.category !== "ALL") qs.set("category", params.category);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+  const res = await apiRequest(`${API_BASE}/products${suffix}`, {
+    auth: false,
+    signal: params?.signal,
+    fallbackError: "Failed to load product catalog",
+  });
+  return res.json();
+}
+
+export async function fetchProductReservations(
+  sku: string,
+  signal?: AbortSignal,
+): Promise<ProductReservationsResponse> {
+  const res = await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}/reservations`, {
+    signal,
+    fallbackError: `Failed to load reservations for ${sku}`,
+  });
+  return res.json();
+}
+
+export async function restockProduct(
+  sku: string,
+  quantity: number,
+  reason: string,
+): Promise<Product> {
+  const res = await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}/restock`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ quantity, reason }),
+    fallbackError: `Failed to restock SKU ${sku}`,
   });
-  if (!res.ok) throw new Error("Invalid credentials");
-  const data = await res.json();
-  setAuthToken(data.access_token);
-  return data;
-}
-
-export async function fetchProducts(): Promise<Product[]> {
-  const res = await fetch(`${API_BASE}/products`);
-  if (!res.ok) throw new Error("Failed to load products");
   return res.json();
 }
 
-export async function fetchCustomers(): Promise<Customer[]> {
-  const res = await fetch(`${API_BASE}/customers`);
-  if (!res.ok) throw new Error("Failed to load customers");
+export async function fetchCustomers(signal?: AbortSignal): Promise<Customer[]> {
+  const res = await apiRequest(`${API_BASE}/customers`, {
+    signal,
+    fallbackError: "Failed to load customer accounts",
+  });
   return res.json();
 }
 
-export async function fetchCustomerMemory(customerId: string): Promise<CustomerHistoryStats> {
-  const res = await fetch(`${API_BASE}/customers/${customerId}/memory`);
-  if (!res.ok) throw new Error("Failed to load customer memory");
+export async function fetchCustomerMemory(
+  customerId: string,
+  signal?: AbortSignal,
+): Promise<CustomerHistoryStats> {
+  const res = await apiRequest(`${API_BASE}/customers/${encodeURIComponent(customerId)}/memory`, {
+    signal,
+    fallbackError: "Failed to load customer risk history",
+  });
   return res.json();
 }
 
-export async function processOrder(payload: any): Promise<OrderState> {
-  const idempotencyKey =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const res = await fetch(`${API_BASE}/orders/process`, {
+export async function processOrder(
+  payload: Record<string, unknown>,
+  idempotencyKey?: string,
+): Promise<OrderState> {
+  const res = await apiRequest(`${API_BASE}/orders/process`, {
     method: "POST",
-    headers: getAuthHeaders({
+    headers: {
       "Content-Type": "application/json",
-      "Idempotency-Key": idempotencyKey,
-    }),
+      "Idempotency-Key": idempotencyKey || createIdempotencyKey(),
+    },
     body: JSON.stringify(payload),
+    timeoutMs: 30_000,
+    fallbackError: "Failed to process order pipeline",
   });
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "Failed to process order pipeline");
-  }
   return res.json();
+}
+
+export async function createAsyncOrder(
+  payload: Record<string, unknown>,
+  idempotencyKey?: string,
+): Promise<AsyncOrderAccepted> {
+  const res = await apiRequest(`${API_BASE}/orders`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": idempotencyKey || createIdempotencyKey(),
+    },
+    body: JSON.stringify(payload),
+    fallbackError: "Failed to queue asynchronous order",
+  });
+  return res.json();
+}
+
+export async function fetchOrdersPaginated(params: {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  q?: string;
+  sort_by?: "created_at" | "total_amount" | "status" | "fraud_score";
+  sort_order?: "asc" | "desc";
+  signal?: AbortSignal;
+}): Promise<OrdersPageResponse> {
+  const qs = new URLSearchParams();
+  const limit = params.limit ?? 20;
+  const offset = params.offset ?? 0;
+  qs.set("limit", String(limit));
+  qs.set("offset", String(offset));
+  if (params.status && params.status !== "ALL") qs.set("status", params.status);
+  if (params.q?.trim()) qs.set("q", params.q.trim());
+  if (params.sort_by) qs.set("sort_by", params.sort_by);
+  if (params.sort_order) qs.set("sort_order", params.sort_order);
+
+  const res = await apiRequest(`${API_BASE}/orders?${qs.toString()}`, {
+    signal: params.signal,
+    fallbackError: "Failed to load orders",
+  });
+  const items: OrderSummary[] = await res.json();
+  const totalHeader = res.headers.get("X-Total-Count");
+  const total = totalHeader ? Number(totalHeader) : items.length;
+  return { items, total, limit, offset };
 }
 
 export async function fetchOrders(): Promise<OrderSummary[]> {
-  const res = await fetch(`${API_BASE}/orders`, { headers: getAuthHeaders() });
-  if (!res.ok) throw new Error("Failed to load orders");
-  return res.json();
+  const page = await fetchOrdersPaginated({ limit: 50, offset: 0 });
+  return page.items;
 }
 
-export async function fetchOrderDetails(orderId: string): Promise<FullOrderDetails> {
-  const res = await fetch(`${API_BASE}/orders/${orderId}`, { headers: getAuthHeaders() });
-  if (!res.ok) throw new Error(`Failed to load order details for ${orderId}`);
-  return res.json();
-}
-
-export async function fetchHeldOrders(): Promise<HeldOrder[]> {
-  const res = await fetch(`${API_BASE}/orders/queue/held`, { headers: getAuthHeaders() });
-  if (!res.ok) throw new Error("Failed to load held orders");
-  return res.json();
-}
-
-export async function overrideHeldOrder(orderId: string, notes?: string): Promise<any> {
-  const params = notes ? `?auditor_notes=${encodeURIComponent(notes)}` : "";
-  const res = await fetch(`${API_BASE}/orders/${orderId}/override-hold${params}`, {
-    method: "POST",
-    headers: getAuthHeaders(),
+export async function fetchOrderDetails(
+  orderId: string,
+  signal?: AbortSignal,
+): Promise<FullOrderDetails> {
+  const res = await apiRequest(`${API_BASE}/orders/${encodeURIComponent(orderId)}`, {
+    signal,
+    fallbackError: `Failed to load order details for ${orderId}`,
   });
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "Failed to override held order");
-  }
   return res.json();
 }
 
-export async function rejectHeldOrder(orderId: string, reason?: string): Promise<any> {
-  const params = reason ? `?rejection_reason=${encodeURIComponent(reason)}` : "";
-  const res = await fetch(`${API_BASE}/orders/${orderId}/reject${params}`, {
+export async function retryOrder(
+  orderId: string,
+): Promise<{ order_id: string; status: string; message: string }> {
+  const res = await apiRequest(`${API_BASE}/orders/${encodeURIComponent(orderId)}/retry`, {
     method: "POST",
-    headers: getAuthHeaders(),
+    fallbackError: `Failed to queue retry for ${orderId}`,
   });
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || "Failed to reject held order");
+  return res.json();
+}
+
+export async function cancelOrder(
+  orderId: string,
+  reason: string,
+): Promise<{ order_id: string; status: string; message: string }> {
+  const res = await apiRequest(`${API_BASE}/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+    fallbackError: `Failed to cancel order ${orderId}`,
+  });
+  return res.json();
+}
+
+export async function fetchHeldOrders(signal?: AbortSignal): Promise<HeldOrder[]> {
+  const res = await apiRequest(`${API_BASE}/orders/queue/held`, {
+    signal,
+    fallbackError: "Failed to load fraud review queue",
+  });
+  return res.json();
+}
+
+export async function overrideHeldOrder(orderId: string, notes?: string): Promise<unknown> {
+  const res = await apiRequest(`${API_BASE}/fraud-review/${encodeURIComponent(orderId)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: notes || "Auditor manual verification passed" }),
+    fallbackError: "Failed to approve held order",
+  });
+  return res.json();
+}
+
+export async function rejectHeldOrder(orderId: string, reason?: string): Promise<unknown> {
+  const res = await apiRequest(`${API_BASE}/fraud-review/${encodeURIComponent(orderId)}/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: reason || "Rejected by fraud compliance auditor" }),
+    fallbackError: "Failed to reject held order",
+  });
+  return res.json();
+}
+
+export async function fetchDashboardAnalytics(
+  signal?: AbortSignal,
+): Promise<DashboardAnalytics> {
+  const res = await apiRequest(`${API_BASE}/dashboard/analytics`, {
+    signal,
+    fallbackError: "Failed to load dashboard analytics",
+  });
+  return res.json();
+}
+
+export async function fetchAnalyticsOverview(
+  days: number = 30,
+  signal?: AbortSignal,
+): Promise<AnalyticsOverviewResponse> {
+  const res = await apiRequest(`${API_BASE}/analytics/overview?days=${days}`, {
+    signal,
+    fallbackError: "Failed to load aggregated analytics",
+  });
+  return res.json();
+}
+
+export async function fetchAgentsInfo(signal?: AbortSignal): Promise<unknown> {
+  const res = await apiRequest(`${API_BASE}/agents/info`, {
+    auth: false,
+    signal,
+    fallbackError: "Failed to load agent metadata",
+  });
+  return res.json();
+}
+
+export async function fetchAgentsTelemetry(
+  signal?: AbortSignal,
+): Promise<AgentsTelemetryResponse> {
+  const res = await apiRequest(`${API_BASE}/agents/telemetry`, {
+    signal,
+    fallbackError: "Failed to load agent telemetry",
+  });
+  return res.json();
+}
+
+export async function fetchAuditEvents(params: {
+  limit?: number;
+  offset?: number;
+  order_id?: string;
+  event_type?: string;
+  actor?: string;
+  correlation_id?: string;
+  to_status?: string;
+  date_from?: string;
+  date_to?: string;
+  signal?: AbortSignal;
+}): Promise<AuditEventsPageResponse> {
+  const qs = new URLSearchParams();
+  const limit = params.limit ?? 30;
+  const offset = params.offset ?? 0;
+  qs.set("limit", String(limit));
+  qs.set("offset", String(offset));
+  if (params.order_id?.trim()) qs.set("order_id", params.order_id.trim());
+  if (params.event_type && params.event_type !== "ALL") qs.set("event_type", params.event_type);
+  if (params.actor?.trim()) qs.set("actor", params.actor.trim());
+  if (params.correlation_id?.trim()) qs.set("correlation_id", params.correlation_id.trim());
+  if (params.to_status && params.to_status !== "ALL") qs.set("to_status", params.to_status);
+  if (params.date_from) qs.set("date_from", params.date_from);
+  if (params.date_to) qs.set("date_to", params.date_to);
+
+  const res = await apiRequest(`${API_BASE}/audit/events?${qs.toString()}`, {
+    signal: params.signal,
+    fallbackError: "Failed to load audit events",
+  });
+  const items: AuditEventRecord[] = await res.json();
+  const totalHeader = res.headers.get("X-Total-Count");
+  const total = totalHeader ? Number(totalHeader) : items.length;
+  return { items, total, limit, offset };
+}
+
+export async function fetchOperationsQueue(
+  signal?: AbortSignal,
+): Promise<OperationsQueueResponse> {
+  const res = await apiRequest(`${API_BASE}/operations/queue`, {
+    signal,
+    fallbackError: "Failed to load worker & outbox queue",
+  });
+  return res.json();
+}
+
+export async function triggerOutboxRelay(): Promise<{
+  relayed_count: Record<string, number> | number;
+}> {
+  const res = await apiRequest(`${API_BASE}/operations/outbox/relay`, {
+    method: "POST",
+    fallbackError: "Failed to execute outbox relay",
+  });
+  return res.json();
+}
+
+export async function fetchOperationsHealthSummary(
+  signal?: AbortSignal,
+): Promise<OperationsHealthSummary> {
+  const res = await apiRequest(`${API_BASE}/operations/health-summary`, {
+    signal,
+    fallbackError: "Failed to load live service health summary",
+  });
+  return res.json();
+}
+
+export async function fetchNotifications(
+  limit: number = 25,
+  signal?: AbortSignal,
+): Promise<AppNotification[]> {
+  const res = await apiRequest(`${API_BASE}/notifications?limit=${limit}`, {
+    signal,
+    fallbackError: "Failed to load notifications",
+  });
+  return res.json();
+}
+
+export async function reseedDatabase(): Promise<unknown> {
+  const res = await apiRequest(`${API_BASE}/seed`, {
+    method: "POST",
+    fallbackError: "Failed to reset baseline data",
+  });
+  return res.json();
+}
+
+export async function loadDemoFixtures(): Promise<{ loaded_fixtures: string[]; count: number }> {
+  const res = await apiRequest(`${API_BASE}/demo/load-fixtures`, {
+    method: "POST",
+    fallbackError: "Failed to load demonstration order fixtures",
+  });
+  return res.json();
+}
+
+export async function fetchHealthStatus(signal?: AbortSignal): Promise<SystemHealthResponse> {
+  const res = await apiRequest(`${ROOT_BASE}/health`, {
+    auth: false,
+    signal,
+    fallbackError: "Health probe failed",
+  });
+  return res.json();
+}
+
+export async function fetchReadyStatus(signal?: AbortSignal): Promise<SystemReadyResponse> {
+  const res = await apiRequest(`${ROOT_BASE}/ready`, { auth: false, signal, acceptDegraded: true });
+  const body = await res.json().catch(() => null);
+  if (typeof body?.checks?.database !== "string" || typeof body?.checks?.redis !== "string") {
+    throw new ApiError("Readiness probe returned an invalid response.", { status: res.status });
   }
+  return body;
+}
+
+export async function fetchExecutionRunLogs(
+  limit: number = 25,
+  signal?: AbortSignal,
+): Promise<RunLogSummary[]> {
+  const res = await apiRequest(`${API_BASE}/orders/runs/logs?limit=${limit}`, {
+    signal,
+    fallbackError: "Failed to load audit run logs",
+  });
   return res.json();
 }
 
-export async function fetchDashboardAnalytics(): Promise<DashboardAnalytics> {
-  const res = await fetch(`${API_BASE}/dashboard/analytics`);
-  if (!res.ok) throw new Error("Failed to load dashboard analytics");
-  return res.json();
-}
-
-export async function fetchAgentsInfo(): Promise<any> {
-  const res = await fetch(`${API_BASE}/agents/info`);
-  if (!res.ok) throw new Error("Failed to load agent info");
-  return res.json();
-}
-
-export async function fetchAgentsTelemetry(): Promise<AgentsTelemetryResponse> {
-  const res = await fetch(`${API_BASE}/agents/telemetry`);
-  if (!res.ok) throw new Error("Failed to load agent telemetry");
-  return res.json();
-}
-
-export async function reseedDatabase(): Promise<any> {
-  const res = await fetch(`${API_BASE}/seed`, { method: "POST" });
-  if (!res.ok) throw new Error("Failed to reset sample data");
+export async function cleanupExpiredReservations(): Promise<{ released_reservations: number }> {
+  const res = await apiRequest(`${API_BASE}/orders/cleanup-expired-reservations`, {
+    method: "POST",
+    fallbackError: "Failed to release expired reservations",
+  });
   return res.json();
 }

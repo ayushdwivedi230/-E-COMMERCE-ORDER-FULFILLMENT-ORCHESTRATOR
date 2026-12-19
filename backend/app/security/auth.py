@@ -8,20 +8,25 @@ from typing import Any, Callable, Iterable, Optional
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.config import settings
-from backend.app.database import get_db
-from backend.app.models.user import User
+from backend.app.database import get_db, utc_now
+from backend.app.models.user import AuthSession, User
 
 _password_hasher = PasswordHasher()
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 VALID_ROLES = {"customer", "fraud_auditor", "admin"}
+DEMO_USER_IDS = {"USER-ADMIN-001", "USER-AUDITOR-001", "USER-CUST-001"}
+
+
+def can_authenticate(user: User) -> bool:
+    return user.is_active and user.role in VALID_ROLES and (settings.is_demo_enabled or user.id not in DEMO_USER_IDS)
 
 
 def hash_password(plain_password: str) -> str:
@@ -33,40 +38,30 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a plaintext password against a stored Argon2 hash."""
     try:
         return bool(_password_hasher.verify(hashed_password, plain_password))
-    except VerifyMismatchError:
+    except (VerificationError, InvalidHashError):
         return False
 
 
 def create_access_token(
     user: User,
     expires_delta: Optional[timedelta] = None,
+    *,
+    session_id: str = "",
+    token_type: str = "access",
 ) -> str:
     """Mint a short-lived signed JWT access token."""
     now = datetime.now(timezone.utc)
-    exp = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    lifetime = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES) if expires_delta is None else expires_delta
+    exp = now + lifetime
     payload: dict[str, Any] = {
         "sub": user.id,
         "email": user.email,
         "role": user.role,
         "customer_id": user.customer_id,
-        "token_type": "access",
-        "jti": uuid.uuid4().hex,
-        "iat": int(now.timestamp()),
-        "exp": int(exp.timestamp()),
-    }
-    return str(jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM))
-
-
-def create_refresh_token(
-    user: User,
-    expires_delta: Optional[timedelta] = None,
-) -> str:
-    """Mint a longer-lived signed JWT refresh token."""
-    now = datetime.now(timezone.utc)
-    exp = now + (expires_delta or timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS))
-    payload: dict[str, Any] = {
-        "sub": user.id,
-        "token_type": "refresh",
+        "token_type": token_type,
+        "sid": session_id,
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
         "jti": uuid.uuid4().hex,
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
@@ -81,6 +76,9 @@ def decode_token(token: str, expected_type: str = "access") -> dict[str, Any]:
             token,
             settings.JWT_SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
+            issuer=settings.JWT_ISSUER,
+            audience=settings.JWT_AUDIENCE,
+            options={"require": ["sub", "iat", "exp", "jti", "sid", "iss", "aud"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
@@ -104,6 +102,26 @@ def decode_token(token: str, expected_type: str = "access") -> dict[str, Any]:
     return dict(payload)
 
 
+def resolve_session_user(db: Session, claims: dict[str, Any]) -> User:
+    session_id = claims.get("sid")
+    if not isinstance(session_id, str) or len(session_id) != 32:
+        raise HTTPException(status_code=401, detail="Invalid authentication session.")
+    user = db.scalar(
+        select(User)
+        .join(AuthSession, AuthSession.user_id == User.id)
+        .where(
+            User.id == claims["sub"],
+            User.is_active.is_(True),
+            AuthSession.id == session_id,
+            AuthSession.revoked_at.is_(None),
+            AuthSession.expires_at > utc_now(),
+        )
+    )
+    if user is None or not can_authenticate(user):
+        raise HTTPException(status_code=401, detail="Invalid authentication session.")
+    return user
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
@@ -116,15 +134,7 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     payload = decode_token(credentials.credentials, expected_type="access")
-    user_id = str(payload.get("sub") or "")
-    user = db.execute(select(User).where(User.id == user_id)).scalar_one_or_none()
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account not found or inactive.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return user
+    return resolve_session_user(db, payload)
 
 
 def get_optional_user(

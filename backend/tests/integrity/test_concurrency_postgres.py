@@ -66,6 +66,7 @@ def test_parallel_50_orders_against_10_stock_never_oversells():
 
     login_resp = client.post(
         "/api/auth/login",
+        headers={"X-OrderFlow-Session": "1"},
         json={"email": "admin@orderflow.local", "password": "AdminPassword123!"},
     )
     assert login_resp.status_code == 200

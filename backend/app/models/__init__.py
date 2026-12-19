@@ -7,7 +7,7 @@ from backend.app.models.order import Order, OrderEvent, OrderHistory, OrderItem
 from backend.app.models.outbox import DeliveredNotification, OutboxEvent
 from backend.app.models.product import Product
 from backend.app.models.shipment import Shipment
-from backend.app.models.user import User
+from backend.app.models.user import AccountAction, AuthSession, RefreshCredential, User
 
 __all__ = [
     "Customer",
@@ -24,4 +24,7 @@ __all__ = [
     "OutboxEvent",
     "DeliveredNotification",
     "User",
+    "AuthSession",
+    "RefreshCredential",
+    "AccountAction",
 ]

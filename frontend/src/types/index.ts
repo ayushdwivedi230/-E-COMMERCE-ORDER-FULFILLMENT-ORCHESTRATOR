@@ -1,5 +1,5 @@
 export interface OrderItemState {
-  product_id: string;
+  product_id?: string | null;
   sku: string;
   name: string;
   quantity: number;
@@ -30,7 +30,7 @@ export interface AgentLogEntry {
   message: string;
   execution_time_ms: number;
   timestamp: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
 }
 
 export interface SubstituteRecommendation {
@@ -95,6 +95,13 @@ export interface OrderState {
   agent_execution_logs: AgentLogEntry[];
 }
 
+export interface AsyncOrderAccepted {
+  order_id: string;
+  status: string;
+  message: string;
+  correlation_id?: string;
+}
+
 export interface CustomerHistoryStats {
   customer_id: string;
   total_orders: number;
@@ -136,9 +143,30 @@ export interface Product {
   description?: string;
   price: number;
   stock_quantity: number;
+  reserved_quantity?: number;
+  on_hand_quantity?: number;
+  low_stock_threshold?: number;
+  stock_status?: "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
   substitute_sku?: string;
   category?: string;
   is_active: boolean;
+}
+
+export interface ProductReservationItem {
+  id: string;
+  order_id: string;
+  sku: string;
+  quantity_reserved: number;
+  status: string;
+  order_status?: string | null;
+  expires_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ProductReservationsResponse {
+  product: Product;
+  reservations: ProductReservationItem[];
 }
 
 export interface OrderSummary {
@@ -154,11 +182,28 @@ export interface OrderSummary {
   created_at: string;
 }
 
+export interface OrdersPageResponse {
+  items: OrderSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface OrderEvent {
+  id: string;
+  from_status: string | null;
+  to_status: string;
+  actor: string;
+  reason?: string;
+  created_at: string;
+}
+
 export interface DashboardAnalytics {
   total_orders: number;
   completed_orders: number;
   held_orders: number;
   pending_orders: number;
+  failed_orders?: number;
   total_revenue: number;
   average_order_value: number;
   fraud_stats: {
@@ -171,6 +216,13 @@ export interface DashboardAnalytics {
   };
   status_distribution: Array<{ name: string; value: number; color: string }>;
   risk_distribution: Array<{ tier: string; count: number; color: string }>;
+  exception_breakdown?: Array<{ status: string; label: string; count: number }>;
+  daily_throughput?: Array<{ date: string; dispatched: number; exceptions: number; total: number }>;
+  retry_stats?: {
+    retried_orders: number;
+    outbox_pending: number;
+    outbox_failed: number;
+  };
   recent_activity: Array<{
     id: string;
     order_id: string;
@@ -211,6 +263,7 @@ export interface FullOrderDetails {
   order_id: string;
   customer_id: string;
   status: string;
+  retry_count?: number;
   shipping_address: string;
   billing_address?: string;
   payment_method: string;
@@ -235,10 +288,11 @@ export interface FullOrderDetails {
     action: string;
     status: string;
     message: string;
-    details?: Record<string, any>;
+    details?: string | Record<string, unknown>;
     execution_time_ms: number;
     created_at: string;
   }>;
+  events?: OrderEvent[];
   shipment?: {
     tracking_id: string;
     carrier: string;
@@ -250,7 +304,7 @@ export interface FullOrderDetails {
   fraud_reviews: Array<{
     fraud_score: number;
     risk_level: string;
-    reasons: string[];
+    reasons: string[] | string;
     ai_explanation?: string;
     decision: string;
   }>;
@@ -278,9 +332,190 @@ export interface HeldOrder {
   fraud_reviews: Array<{
     fraud_score: number;
     risk_level: string;
-    reasons: string[];
+    reasons: string[] | string;
     ai_explanation?: string;
     decision: string;
   }>;
   notification_draft?: NotificationDraft;
+}
+
+export interface AuthSession {
+  access_token: string;
+  token_type?: string;
+  role: string;
+  email: string;
+  customer_id?: string | null;
+}
+
+export interface SystemHealthResponse {
+  status: string;
+  app_name: string;
+  build_version: string;
+  environment: string;
+}
+
+export interface SystemReadyResponse {
+  status: string;
+  checks: {
+    database: string;
+    redis: string;
+    schema?: string;
+  };
+}
+
+export interface RunLogSummary {
+  order_id: string;
+  customer_id: string;
+  status: string;
+  total_amount: number;
+  fraud_score: number;
+  tracking_id?: string | null;
+  created_at?: string | null;
+}
+
+export interface AuthCapabilities {
+  demo_mode: boolean;
+  environment: string;
+  async_order_processing: boolean;
+}
+
+export interface AuditEventRecord {
+  id: string;
+  timestamp: string | null;
+  event_type: string;
+  entity: string;
+  entity_id: string;
+  actor: string;
+  from_status: string | null;
+  to_status: string;
+  correlation_id: string;
+  reason?: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface AuditEventsPageResponse {
+  items: AuditEventRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface WorkerJobItem {
+  task_id: string;
+  order_id: string;
+  task_type: string;
+  status: string;
+  attempt_count: number;
+  retry_count: number;
+  queued_at: string | null;
+  updated_at: string | null;
+  execution_duration_ms: number | null;
+  failure_reason?: string | null;
+}
+
+export interface OutboxEventItem {
+  id: string;
+  event_type: string;
+  aggregate_id: string;
+  status: string;
+  attempts: number;
+  last_error?: string | null;
+  created_at: string | null;
+  published_at: string | null;
+}
+
+export interface OperationsQueueResponse {
+  summary: {
+    queued: number;
+    active: number;
+    retrying: number;
+    dead_letter: number;
+    failed: number;
+    dispatched: number;
+    outbox_pending: number;
+    outbox_failed: number;
+    outbox_published: number;
+    redis_queue_depth: number | null;
+    celery_workers_online: number | null;
+    execution_mode: string;
+  };
+  jobs: WorkerJobItem[];
+  outbox_events: OutboxEventItem[];
+}
+
+export interface ServiceStateItem {
+  name: string;
+  status: "OPERATIONAL" | "DEGRADED" | "UNAVAILABLE" | "UNKNOWN" | string;
+  latency_ms: number | null;
+  detail: string;
+}
+
+export interface OperationsHealthSummary {
+  checked_at: string;
+  environment: string;
+  execution_mode: string;
+  grafana_url: string | null;
+  services: ServiceStateItem[];
+  metrics: {
+    total_orders: number;
+    dispatched_orders: number;
+    error_orders: number;
+    error_rate_pct: number;
+    retried_orders: number;
+    pending_outbox: number;
+  };
+}
+
+export interface AppNotification {
+  id: string;
+  order_id: string;
+  order_status: string;
+  channel: string;
+  subject: string;
+  body: string;
+  delivery_status: string;
+  timestamp: string | null;
+}
+
+export interface AnalyticsOverviewResponse {
+  window_days: number;
+  summary: {
+    total_orders: number;
+    dispatched_orders: number;
+    success_rate_pct: number;
+    total_value: number;
+    in_progress: number;
+    pending_fraud_reviews: number;
+    out_of_stock_count: number;
+    failed_orders: number;
+    retried_orders: number;
+    avg_order_latency_ms: number;
+    previous_period_orders: number;
+    previous_period_dispatched: number;
+  };
+  daily_trends: Array<{
+    date: string;
+    orders: number;
+    dispatched: number;
+    failed: number;
+    revenue: number;
+  }>;
+  status_distribution: Array<{ status: string; count: number }>;
+  latency_distribution: Array<{ bucket: string; count: number }>;
+  stage_durations: Array<{
+    stage: string;
+    executions: number;
+    avg_ms: number;
+    max_ms: number;
+  }>;
+  top_products: Array<{
+    sku: string;
+    name: string;
+    units: number;
+    revenue: number;
+    orders: number;
+  }>;
+  reservation_outcomes: Array<{ status: string; count: number }>;
+  fraud_breakdown: Array<{ risk_level: string; decision: string; count: number }>;
+  failure_categories: Array<{ category: string; status: string; count: number }>;
 }

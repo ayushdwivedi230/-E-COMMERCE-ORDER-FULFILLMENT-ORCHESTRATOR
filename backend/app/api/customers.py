@@ -1,3 +1,7 @@
+"""Customer directory and prior-order memory endpoints with customer-level RBAC scoping."""
+
+from __future__ import annotations
+
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -5,19 +9,29 @@ from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
 from backend.app.models.customer import Customer
+from backend.app.models.user import User
 from backend.app.schemas.customer import CustomerHistoryStats, CustomerResponse
+from backend.app.security.auth import get_current_user, require_roles
 from backend.app.services.customer_memory import CustomerMemoryService
 
 router = APIRouter(prefix="/api/customers", tags=["Customers"])
 
 
 @router.get("", response_model=List[CustomerResponse])
-def get_customers(db: Session = Depends(get_db)):
-    """List all customers with attached prior-order customer memory statistics."""
-    customers = db.query(Customer).order_by(Customer.id.asc()).all()
+def get_customers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List customer records scoped to the caller's role (customers only see their own account)."""
+    query = db.query(Customer)
+    if isinstance(current_user, User) and current_user.role == "customer":
+        query = query.filter(Customer.id == current_user.customer_id)
+    customers = query.order_by(Customer.id.asc()).all()
+
     results = []
     for c in customers:
-        stats = CustomerMemoryService.get_customer_history(db, c.id)
+        is_customer_caller = isinstance(current_user, User) and current_user.role == "customer"
+        stats = None if is_customer_caller else CustomerMemoryService.get_customer_history(db, c.id)
         results.append(
             CustomerResponse(
                 id=c.id,
@@ -35,8 +49,12 @@ def get_customers(db: Session = Depends(get_db)):
 
 
 @router.get("/{customer_id}/memory", response_model=CustomerHistoryStats)
-def get_customer_memory(customer_id: str, db: Session = Depends(get_db)):
-    """Retrieve prior-order memory, suspicion statistics, and risk tier for a customer."""
+def get_customer_memory(
+    customer_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+):
+    """Retrieve prior-order memory, suspicion statistics, and risk tier for auditors and admins."""
     customer = db.query(Customer).filter(Customer.id == customer_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")

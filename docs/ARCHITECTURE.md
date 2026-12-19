@@ -1,106 +1,101 @@
-# Order Fulfillment Orchestrator — Multi-Agent Architecture
+# OrderFlow — Production Multi-Agent Fulfillment Architecture
 
-**Author:** Ayush Dwivedi  
-**Framework:** Microsoft Agent Framework (`agent-framework-core` v1.26.0)  
-**Backend:** Python 3.12 + FastAPI + SQLAlchemy 2.0 (PostgreSQL / SQLite)  
-**Frontend:** React 19 + TypeScript + Tailwind CSS  
+OrderFlow combines a **FastAPI** control plane, **PostgreSQL** ACID inventory & state persistence, **Celery + Redis** asynchronous execution workers, a **Transactional Outbox**, **JWT/RBAC** security controls, **Prometheus/Grafana** observability, and **strictly bounded LLM explanations**.
 
 ---
 
-## 1. Pipeline with Fraud-Escalation Route Architecture
+## 1. System Architecture Diagram
 
 ```mermaid
-flowchart TD
-    A([Incoming Order Request]) --> B[Initialize Shared OrderState]
-    B --> C[Agent 1: Validation Agent]
-    
-    C -->|Structural / Payment Failure| H1[Hold Queue: Structural Errors]
-    C -->|Validation Passed| D[Agent 2: Inventory Agent]
-    
-    D -->|Insufficient Stock / Substitute| H2[Hold Queue: Customer Approval Required]
-    D -->|Atomic Stock Reserved| E[Agent 3: Fraud Check Agent]
-    
-    E -->|Customer Memory Retrieval| M[(Prior-Order Memory DB)]
-    M -->|Historical Suspicion & Retries| E
-    
-    E -->|Score >= 70 High Risk| F{Fraud Escalation Branch}
-    F -->|Release Inventory Locks| H3[Fraud Hold Queue & Human Auditor Review]
-    
-    E -->|Score < 70 Cleared| G[Agent 4: Pricing Agent]
-    G -->|Deterministic Decimal Arithmetic| I[Agent 5: Dispatch Coordinator]
-    
-    I -->|Tracking ID & Shipment Record| J[Agent 6: Notification Agent]
-    H1 --> J
-    H2 --> J
-    H3 --> J
-    
-    J -->|Draft Customer Preview & Commit Run Log| K([Final Result / Run Log Append])
+flowchart LR
+    UI["React 19 + TS UI<br/>(Vite / Nginx)"] -->|Bearer JWT + Idempotency-Key| MW["Security Middleware<br/>CORS • Rate Limit • 1MiB Limit • Correlation-ID"]
+    MW --> API["FastAPI API<br/>202 Accepted / Sync / Fraud Queue"]
+
+    API -->|ACID Tx: Order RECEIVED + OrderEvent| PG[(PostgreSQL 16)]
+    API -->|Enqueue Task + Correlation-ID| REDIS[(Redis 7 Broker)]
+    REDIS --> WORKER["Celery Worker + Beat<br/>Retries • Backoff • DLQ"]
+    WORKER -->|FOR UPDATE SKIP LOCKED| PG
+
+    subgraph PIPELINE["5-Agent Pipeline + Notification"]
+        direction TB
+        V["1. ValidationAgent"] --> I["2. InventoryAgent<br/>Atomic Reserve"]
+        I --> F["3. FraudCheckAgent<br/>Deterministic Score 0-100"]
+        F -->|Score < 70| P["4. PricingAgent<br/>Decimal Tax/Discounts"]
+        P --> D["5. DispatchCoordinator<br/>Commit Stock + Shipment"]
+        F -->|Score >= 70| H["Compensation Rollback<br/>Release Stock + Hold"]
+        D --> N["6. NotificationAgent<br/>+ Safe LLM Draft"]
+        H --> N
+    end
+
+    WORKER --> PIPELINE
+    PIPELINE -->|Same Tx: OutboxEvent| PG
+    WORKER -->|Relay Idempotent Delivery| OUT["delivered_notifications"]
+    LLM["Provider-Agnostic LLMClient<br/>fake | openai | gemini | anthropic"] -.->|PII Scrubbed, Non-Decision Copy Only| N
+    API -->|/metrics| PROM["Prometheus & Grafana"]
 ```
 
 ---
 
-## 2. Why This Architecture Fits E-Commerce Fulfillment
+## 2. Fraud-Hold Rollback Sequence Diagram
 
-1. **Strict Operational Prerequisites:** E-commerce fulfillment inherently follows a dependency chain:
-   - An invalid order cannot check inventory.
-   - An unreserved order cannot be priced or dispatched.
-   - A fraudulent order must never be dispatched or charged.
-2. **Fraud Escalation Isolation:** Rather than crashing or aborting silently, high-risk orders (fraud score $\ge 70$) branch off the critical path into a dedicated human auditor queue.
-3. **Atomic Stock Protection:** Reserving inventory before fraud checking guarantees that items are held if the order clears, but if the fraud check fails, the orchestrator triggers an automatic rollback compensation (`release_stock_reservation`), returning inventory to the catalog without inventory leaks.
-4. **Deterministic Arithmetic:** All pricing, tax, and shipping operations use exact Python `Decimal` with `ROUND_HALF_UP`—never relying on LLM approximations for financial transactions.
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant API as FastAPI (/api/orders)
+    participant DB as PostgreSQL (ACID)
+    participant Worker as Celery Worker
+    participant Inv as InventoryService
+    participant Fraud as FraudCheckAgent
+    participant Outbox as OutboxRelay
 
----
+    Customer->>API: POST /api/orders (Idempotency-Key + JWT)
+    API->>DB: INSERT orders(status=RECEIVED) + order_events
+    API-->>Customer: 202 Accepted {order_id, correlation_id}
 
-## 3. Handled Failure Scenario: Inventory Compensation Rollback on Fraud Hold
+    Worker->>DB: Lock order & transition RECEIVED -> VALIDATED
+    Worker->>Inv: Reserve SKU (SELECT ... FOR UPDATE + CHECK stock >= qty)
+    Inv->>DB: UPDATE products SET stock = stock - q; INSERT reservation(RESERVED)
+    Worker->>DB: Transition VALIDATED -> RESERVED
 
-A classic distributed failure in order management is an **orphaned inventory reservation**: an order reserves stock, but later fails fraud review, leaving stock artificially depleted.
+    Worker->>Fraud: Evaluate historical memory + risk rules
+    Fraud-->>Worker: Deterministic score = 88/100 (>= 70 HOLD)
 
-### Step-by-Step Failure Handling:
-1. Customer `CUST-003` submits an order for 3x `MON-4K-27` monitors.
-2. **Validation Agent** passes the order structure.
-3. **Inventory Agent** verifies stock and executes `reserve_stock_atomic()`, decrementing catalog stock by 3 and creating an `InventoryReservation` record with status `RESERVED`.
-4. **Fraud Check Agent** queries `order_history` via `retrieve_customer_history()` and discovers 2 prior chargebacks, 5 failed payment retries, and a billing/shipping address mismatch.
-5. The computed risk score is **100/100 (High Risk)**.
-6. The **Orchestrator** intercepts the high-risk score, triggers `release_stock_reservation()`, restoring the 3 units back to `Product.stock_quantity`, and sets the reservation status to `RELEASED`.
-7. The order is moved to `HELD` status with an explicit hold reason and contextual AI explanation.
-8. **Notification Agent** drafts a neutral customer security verification notice.
-9. **Append-Only Run Logger** records the event and rollback into `logs/execution_run_log.jsonl`.
-10. The order is blocked from entering Pricing or Dispatch.
+    Note over Worker,DB: Compensation Saga Rollback in Single Transaction
+    Worker->>Inv: release_reservations(order_id)
+    Inv->>DB: UPDATE reservation RESERVED -> RELEASED; restore stock
+    Worker->>DB: Transition RESERVED -> HELD + INSERT fraud_reviews + outbox(PENDING)
 
----
-
-## 4. Prior-Order Customer Memory & Shared State
-
-### Shared `OrderState` Schema:
-The central typed Pydantic model (`backend/app/schemas/order_state.py`) passed across all agents:
-- `order_id`, `customer_id`, `items`, `shipping_address`, `payment_information`
-- Pipeline statuses: `validation_status`, `inventory_status`, `fraud_status`, `pricing_status`, `dispatch_status`, `notification_status`
-- Quantitative state: `fraud_score`, `subtotal`, `discount_amount`, `tax_amount`, `shipping_cost`, `final_amount`
-- Audit trail: `agent_execution_logs` (summary logs) and `tool_execution_logs` (granular `@tool` logs)
-- Output metadata: `carrier`, `shipping_method`, `tracking_id`, `hold_reason`, `customer_notification_draft`
-
-### Prior-Order Memory:
-- Maintained in `order_history` table.
-- `CustomerMemoryService.get_customer_history()` aggregates:
-  - Total historical orders
-  - Successful delivered orders
-  - Suspicious orders and chargebacks
-  - Cumulative spend and average order value
-  - Payment failure retry velocity
-- Isolates prior history from current order in flight, ensuring clean calculation of risk signals.
+    Outbox->>DB: Poll PENDING (FOR UPDATE SKIP LOCKED)
+    Outbox->>DB: INSERT delivered_notifications (idempotency_key) & mark SENT
+```
 
 ---
 
-## 5. Database Schema (9 Relational Tables)
+## 3. Core Architectural Invariants
 
-| Table | Purpose | Key Attributes |
-|---|---|---|
-| `customers` | Customer identity & status | `id`, `name`, `email`, `status` (ACTIVE/FLAGGED/BLOCKED), `address` |
-| `products` | Product catalog & inventory | `sku`, `name`, `price`, `stock_quantity`, `substitute_sku` |
-| `orders` | Central order state | `id`, `customer_id`, `status`, `total_amount`, `fraud_score`, `tracking_id` |
-| `order_items` | Line items per order | `order_id`, `product_id`, `sku`, `quantity`, `unit_price`, `total_price` |
-| `order_history` | Historical customer memory | `customer_id`, `order_id`, `status`, `amount`, `is_suspicious`, `failed_payment_attempts` |
-| `agent_logs` | Audit trail of agent events | `order_id`, `agent_name`, `action`, `status`, `execution_time_ms`, `input_data`, `output_data` |
-| `inventory_reservations` | Atomic stock holds | `order_id`, `product_id`, `quantity_reserved`, `status` (RESERVED/COMMITTED/RELEASED) |
-| `fraud_reviews` | Risk audit and AI reasoning | `order_id`, `customer_id`, `fraud_score`, `risk_level`, `reasons`, `ai_explanation`, `decision` |
-| `shipments` | Courier dispatch logistics | `order_id`, `tracking_id`, `carrier`, `shipping_method`, `status`, `estimated_delivery` |
+1. **No Negative Inventory / Zero Oversell:** `InventoryService.verify_and_reserve_stock` sorts SKUs canonically to eliminate AB/BA deadlocks, locks rows (`SELECT ... FOR UPDATE`), and issues conditional updates (`WHERE stock_quantity >= qty`) backed by PostgreSQL `CHECK (stock_quantity >= 0)` and `UNIQUE (order_id, sku)` constraints.
+2. **All-or-Nothing Multi-SKU Reservations:** Executed within a nested transaction savepoint (`begin_nested`); partial fulfillment never leaks partial deductions.
+3. **Explicit State Machine:** `order_state_machine.py` permits only valid DAG transitions, rejects illegal transitions with `InvalidOrderTransitionError`, and writes immutable rows to `order_events`.
+4. **Transactional Outbox Guarantee:** Notifications are persisted into `outbox` inside the same commit as state changes and consumed idempotently into `delivered_notifications`.
+5. **Deterministic Financial & Fraud Engine:** All currency arithmetic (`Decimal` rounded `ROUND_HALF_UP`) and fraud risk thresholds (`< 70` vs `>= 70`) execute in pure Python/SQL. LLMs never alter totals, inventory, or approval decisions.
+
+---
+
+## 4. Relational Schema Overview (12 Tables)
+
+| Table | Purpose |
+|---|---|
+| `customers` | Customer profile, contact details, standing (`ACTIVE`/`FLAGGED`/`BLOCKED`) |
+| `products` | Authoritative catalog, SKU, `Decimal` price, stock (`CHECK >= 0`), substitute SKU |
+| `orders` | Order lifecycle state, financials, retry counter, serialized async payload |
+| `order_items` | Verified catalog line items bound via FK `order_items_product_id_fkey` |
+| `order_events` | Immutable audit trail of every state transition (`from_status`, `to_status`, `actor`, `reason`) |
+| `inventory_reservations` | Per-order SKU locks (`RESERVED`/`RELEASED`/`COMMITTED`, `UNIQUE(order_id, sku)`, TTL `expires_at`) |
+| `idempotency_records` | API request deduplication (`key`, SHA-256 `payload_hash`, cached status/body) |
+| `fraud_reviews` | Risk scores, rule triggers, auditor explanations, override/reject decisions |
+| `shipments` | Carrier, shipping method, tracking ID, shipment status |
+| `agent_logs` | Per-agent/tool telemetry records and execution timings |
+| `outbox` | Transactional notification events awaiting idempotent delivery (`PENDING`/`SENT`) |
+| `delivered_notifications` | Idempotent notification sink (`UNIQUE(idempotency_key)`) |
+| `users` | Auth accounts with Argon2 password hashes and RBAC roles (`customer`, `fraud_auditor`, `admin`) |

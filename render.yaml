@@ -1,34 +1,41 @@
-# Order Fulfillment Orchestrator — Render Blueprint
+# Existing OrderFlow Render Free services. PostgreSQL runs on Neon.
 services:
-  # 1. FastAPI Backend Web Service (Supports REST + WebSockets)
   - type: web
     name: ecommerce-backend
-    env: python
+    runtime: python
     region: oregon
     plan: free
     buildCommand: pip install --no-cache-dir -r backend/requirements.txt
-    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: alembic upgrade head && exec uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT --ws-max-size 4096
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeployTrigger: "off"
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.10
       - key: APP_ENV
         value: production
+      - key: DEBUG
+        value: "false"
+      - key: ASYNC_ORDER_PROCESSING_ENABLED
+        value: "false"
+      - key: AUTH_COOKIE_CROSS_SITE
+        value: "true"
       - key: CORS_ORIGINS
-        value: "*"
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
       - key: ENABLE_LLM_REASONING
         value: "false"
+      - key: REDIS_URL
+        sync: false
       - key: DATABASE_URL
-        fromDatabase:
-          name: ecommerce-db
-          property: connectionString
+        sync: false
 
-  # 2. React + TypeScript + Tailwind Frontend (Static Site with SPA Rewrites)
   - type: web
     name: ecommerce-frontend
-    env: static
-    buildCommand: cd frontend && npm install && npm run build
+    runtime: static
+    autoDeployTrigger: "off"
+    buildCommand: test -n "$VITE_API_URL" && cd frontend && npm ci && npm run build
     staticPublishPath: frontend/dist
     envVars:
       - key: VITE_API_URL
@@ -40,11 +47,3 @@ services:
       - type: rewrite
         source: /*
         destination: /index.html
-
-databases:
-  # 3. PostgreSQL Managed Database
-  - name: ecommerce-db
-    region: oregon
-    plan: free
-    databaseName: ecommerce
-    user: ecommerce_user

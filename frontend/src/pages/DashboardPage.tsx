@@ -1,459 +1,185 @@
-import React, { useEffect, useState } from "react";
-import {
-  ShoppingBag,
-  CheckCircle2,
-  AlertTriangle,
-  Clock,
-  DollarSign,
-  ShieldAlert,
-  TrendingUp,
-  Activity,
-  ArrowUpRight,
-  RefreshCw,
-  Eye,
-} from "lucide-react";
-import {
-  PieChart,
-  Pie,
-  Cell,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
-import { fetchDashboardAnalytics } from "../api";
-import type { DashboardAnalytics } from "../types";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, ArrowUpRight, Box, CalendarDays, ChartNoAxesCombined, ClipboardList, PackageCheck, Plus, RefreshCw, ScanLine, ShieldCheck, Truck } from "lucide-react";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ApiError, fetchAnalyticsOverview, fetchDashboardAnalytics, fetchOrdersPaginated, fetchProducts } from "../api";
+import { queryKeys } from "../api/queryClient";
+import { Button, Skeleton, StatusBadge } from "../components/ui";
 
 interface DashboardPageProps {
   onViewOrder: (orderId: string) => void;
   onNavigateToFraud: () => void;
+  onNavigateToExceptions?: () => void;
+  onNavigateToAnalytics?: () => void;
+  onNavigateToInventory?: () => void;
+  onNavigateToCreate?: () => void;
+  onRequireAuth?: () => void;
+  onFilterOrders: (status: string) => void;
 }
 
-export const DashboardPage: React.FC<DashboardPageProps> = ({
-  onViewOrder,
-  onNavigateToFraud,
-}) => {
-  const [data, setData] = useState<DashboardAnalytics | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+const stages = [
+  { status: "RECEIVED", label: "Received", icon: ClipboardList },
+  { status: "VALIDATED", label: "Validated", icon: ScanLine },
+  { status: "RESERVED", label: "Reserved", icon: Box },
+  { status: "FRAUD_CHECKED", label: "Risk checked", icon: ShieldCheck },
+  { status: "PRICED", label: "Priced", icon: PackageCheck },
+  { status: "DISPATCHED", label: "Dispatched", icon: Truck },
+];
+const number = new Intl.NumberFormat();
+const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+const dateLabel = (value: string) => new Date(`${value.slice(0, 10)}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
-  const loadData = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetchDashboardAnalytics();
-      setData(res);
-    } catch (err: any) {
-      setError(err.message || "Failed to load dashboard analytics");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  if (loading && !data) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] text-slate-400">
-        <RefreshCw className="w-8 h-8 animate-spin text-indigo-500 mb-3" />
-        <p className="text-sm font-medium">Aggregating live multi-agent metrics...</p>
-      </div>
-    );
-  }
-
-  if (error || !data) {
-    return (
-      <div className="p-6 bg-rose-950/40 border border-rose-800 rounded-xl text-rose-300">
-        <div className="flex items-center gap-2 font-bold mb-2">
-          <AlertTriangle className="w-5 h-5 text-rose-400" />
-          <span>Failed to load live dashboard metrics</span>
-        </div>
-        <p className="text-xs mb-4">{error}</p>
-        <button
-          onClick={loadData}
-          className="px-3 py-1.5 bg-rose-800 hover:bg-rose-700 text-white rounded text-xs font-semibold"
-        >
-          Retry Connection
-        </button>
-      </div>
-    );
-  }
-
+function Unavailable({ error, retry, signIn }: { error: unknown; retry: () => void; signIn?: () => void }) {
+  const auth = error instanceof ApiError && error.status === 401;
   return (
-    <div className="space-y-6">
-      {/* KPI Metric Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-5">
-        {/* Total Orders */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-300">Total Orders</span>
-            <div className="w-9 h-9 rounded-xl bg-indigo-500/10 flex items-center justify-center text-indigo-400">
-              <ShoppingBag className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-slate-100">
-            {data.total_orders}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 flex items-center gap-1 font-medium">
-            <span>Throughput count</span>
-          </div>
-        </div>
-
-        {/* Completed Orders */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-300">Completed</span>
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-400">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-emerald-400">
-            {data.completed_orders}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-medium">
-            Dispatched & Tracking
-          </div>
-        </div>
-
-        {/* Held Orders */}
-        <div
-          onClick={data.held_orders > 0 ? onNavigateToFraud : undefined}
-          className={`bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm transition ${
-            data.held_orders > 0
-              ? "hover:border-rose-600/60 cursor-pointer group"
-              : ""
-          }`}
-        >
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-rose-300">
-              Held Orders
-            </span>
-            <div className="w-9 h-9 rounded-xl bg-rose-500/10 flex items-center justify-center text-rose-400">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-rose-400 flex items-center justify-between">
-            <span>{data.held_orders}</span>
-            {data.held_orders > 0 && (
-              <span className="text-xs font-sans font-semibold text-rose-400 group-hover:underline flex items-center gap-1">
-                Review <ArrowUpRight className="w-3.5 h-3.5" />
-              </span>
-            )}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-medium">
-            In Escalation Audit Queue
-          </div>
-        </div>
-
-        {/* Pending Orders */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-amber-300">Pending</span>
-            <div className="w-9 h-9 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-400">
-              <Clock className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-amber-400">
-            {data.pending_orders}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-medium">
-            In Validation / Pipeline
-          </div>
-        </div>
-
-        {/* Total Revenue */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">Revenue</span>
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/10 flex items-center justify-center text-cyan-400">
-              <DollarSign className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-cyan-300">
-            ${Number(data.total_revenue || 0).toFixed(2)}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-medium">
-            Dispatched gross revenue
-          </div>
-        </div>
-
-        {/* Average Order Value */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm hover:border-slate-700 transition">
-          <div className="flex items-center justify-between text-slate-400 mb-2.5">
-            <span className="text-xs font-bold uppercase tracking-wider text-violet-300">Avg Order</span>
-            <div className="w-9 h-9 rounded-xl bg-violet-500/10 flex items-center justify-center text-violet-400">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="text-3xl font-black font-mono text-violet-300">
-            ${Number(data.average_order_value || 0).toFixed(2)}
-          </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-medium">
-            Per fulfilled basket
-          </div>
-        </div>
-      </div>
-
-      {/* Fraud Intelligence & Real Visual Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Fraud Summary Banner */}
-        <div className="lg:col-span-12 bg-gradient-to-r from-slate-900 via-slate-900 to-indigo-950/40 border border-slate-800 rounded-2xl p-6 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-5">
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400 shadow-md">
-                <ShieldAlert className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold uppercase tracking-wider text-slate-100">
-                  Automated Multi-Agent Fraud Analytics
-                </h3>
-                <p className="text-sm text-slate-400 mt-0.5">
-                  Dual-tier deterministic rule engine + contextual AI reasoning
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-8 text-sm font-mono">
-              <div>
-                <span className="text-xs text-slate-400 block font-sans font-medium">Total Evaluated</span>
-                <span className="text-base font-bold text-slate-100">
-                  {data.fraud_stats.total_evaluated}
-                </span>
-              </div>
-              <div className="border-l border-slate-800 pl-8">
-                <span className="text-xs text-slate-400 block font-sans font-medium">Avg Risk Score</span>
-                <span className="text-base font-bold text-amber-400">
-                  {data.fraud_stats.average_fraud_score} / 100
-                </span>
-              </div>
-              <div className="border-l border-slate-800 pl-8">
-                <span className="text-xs text-slate-400 block font-sans font-medium">Escalation Rate</span>
-                <span className="text-base font-bold text-rose-400">
-                  {data.fraud_stats.escalation_rate}%
-                </span>
-              </div>
-              <div className="border-l border-slate-800 pl-8">
-                <span className="text-xs text-slate-400 block font-sans font-medium">High Risk Flags</span>
-                <span className="text-base font-bold text-rose-400">
-                  {data.fraud_stats.high_risk_count}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Chart 1: Order Status Distribution (Donut Chart) */}
-        <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
-            <div>
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-100">
-                Order Fulfillment Status
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">Distribution across pipeline stages</p>
-            </div>
-          </div>
-
-          <div className="h-72 w-full flex items-center justify-center">
-            {data.total_orders === 0 ? (
-              <p className="text-sm text-slate-500">No orders placed yet</p>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={data.status_distribution}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={65}
-                    outerRadius={95}
-                    paddingAngle={4}
-                    dataKey="value"
-                  >
-                    {data.status_distribution.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#0f172a",
-                      borderColor: "#334155",
-                      borderRadius: "10px",
-                      fontSize: "14px",
-                      color: "#f8fafc",
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-
-          <div className="flex justify-center gap-5 mt-3">
-            {data.status_distribution.map((item) => (
-              <div key={item.name} className="flex items-center gap-2 text-sm text-slate-300">
-                <span
-                  className="w-3 h-3 rounded-full"
-                  style={{ backgroundColor: item.color }}
-                />
-                <span className="font-medium">{item.name}:</span>
-                <span className="font-mono font-bold text-white">{item.value}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Chart 2: Fraud Risk Tier Breakdown (Bar Chart) */}
-        <div className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
-            <div>
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-100">
-                Fraud Risk Classification
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Low (0-29), Medium (30-69), High Escalation (70-100)
-              </p>
-            </div>
-          </div>
-
-          <div className="h-72 w-full">
-            {data.fraud_stats.total_evaluated === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-slate-500">
-                No orders evaluated by Fraud Check Agent yet
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.risk_distribution}>
-                  <XAxis dataKey="tier" stroke="#94a3b8" fontSize={13} tickLine={false} />
-                  <YAxis stroke="#94a3b8" fontSize={13} tickLine={false} allowDecimals={false} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "#0f172a",
-                      borderColor: "#334155",
-                      borderRadius: "10px",
-                      fontSize: "14px",
-                      color: "#f8fafc",
-                    }}
-                  />
-                  <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                    {data.risk_distribution.map((entry, index) => (
-                      <Cell key={`bar-${index}`} fill={entry.color} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-
-          <div className="flex justify-around text-sm text-slate-300 mt-3 font-mono">
-            <div>
-              Low Risk: <span className="text-emerald-400 font-bold">{data.fraud_stats.low_risk_count}</span>
-            </div>
-            <div>
-              Medium Risk: <span className="text-amber-400 font-bold">{data.fraud_stats.medium_risk_count}</span>
-            </div>
-            <div>
-              High Risk Held: <span className="text-rose-400 font-bold">{data.fraud_stats.high_risk_count}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Recent Activity Feed */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
-          <div className="flex items-center gap-2.5">
-            <Activity className="w-5 h-5 text-indigo-400" />
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-100">
-              Live Multi-Agent Activity Stream
-            </h3>
-          </div>
-          <button
-            onClick={loadData}
-            className="text-xs text-slate-400 hover:text-white flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 transition"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh Stream
-          </button>
-        </div>
-
-        {data.recent_activity.length === 0 ? (
-          <div className="p-8 text-center text-slate-500 text-sm">
-            No agent execution logs recorded yet. Place an order in Create Order tab to start the pipeline!
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-800/80 text-xs font-bold uppercase tracking-wider text-slate-400">
-                  <th className="pb-3 px-3">Agent</th>
-                  <th className="pb-3 px-3">Order ID</th>
-                  <th className="pb-3 px-3">Action</th>
-                  <th className="pb-3 px-3">Status</th>
-                  <th className="pb-3 px-3">Latency</th>
-                  <th className="pb-3 px-3">Message</th>
-                  <th className="pb-3 px-3 text-right">View</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/50">
-                {data.recent_activity.map((act) => {
-                  const getStatusBadge = (st: string) => {
-                    switch (st) {
-                      case "SUCCESS":
-                        return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
-                      case "HELD":
-                      case "FAILED":
-                        return "bg-rose-500/15 text-rose-400 border-rose-500/30";
-                      case "WARNING":
-                        return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-                      default:
-                        return "bg-indigo-500/15 text-indigo-400 border-indigo-500/30";
-                    }
-                  };
-
-                  return (
-                    <tr key={act.id} className="hover:bg-slate-800/50 transition">
-                      <td className="py-3 px-3 font-semibold text-slate-100">
-                        {act.agent_name}
-                      </td>
-                      <td className="py-3 px-3 font-mono text-slate-300 font-medium">
-                        {act.order_id}
-                      </td>
-                      <td className="py-3 px-3 text-slate-300 font-mono text-xs">
-                        {act.action}
-                      </td>
-                      <td className="py-3 px-3">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-mono font-bold border ${getStatusBadge(
-                            act.status
-                          )}`}
-                        >
-                          {act.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-mono text-slate-300 text-xs">
-                        {act.execution_time_ms} ms
-                      </td>
-                      <td className="py-3 px-3 text-slate-200 max-w-sm truncate" title={act.message}>
-                        {act.message}
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => onViewOrder(act.order_id)}
-                          className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-indigo-400 transition"
-                          title="View Order Details"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+    <div className="of-widget-empty" role="status">
+      <p>{error instanceof Error ? error.message : "This data is unavailable."}</p>
+      <Button size="sm" variant="secondary" onClick={auth && signIn ? signIn : retry}>{auth && signIn ? "Sign in" : "Retry"}</Button>
     </div>
   );
-};
+}
+
+export function DashboardPage({
+  onViewOrder, onNavigateToFraud, onNavigateToExceptions, onNavigateToAnalytics,
+  onNavigateToInventory, onNavigateToCreate, onRequireAuth, onFilterOrders,
+}: DashboardPageProps) {
+  const [days, setDays] = useState(30);
+  const trend = useQuery({
+    queryKey: queryKeys.analyticsOverview(days),
+    queryFn: ({ signal }) => fetchAnalyticsOverview(days, signal),
+    refetchInterval: 30_000,
+  });
+  const signals = useQuery({
+    queryKey: queryKeys.dashboardAnalytics,
+    queryFn: ({ signal }) => fetchDashboardAnalytics(signal),
+    refetchInterval: 30_000,
+  });
+  const orders = useQuery({
+    queryKey: queryKeys.orders({ dashboard: true, limit: 6 }),
+    queryFn: ({ signal }) => fetchOrdersPaginated({ limit: 6, signal }),
+  });
+  const products = useQuery({
+    queryKey: queryKeys.products(),
+    queryFn: ({ signal }) => fetchProducts({ signal }),
+  });
+  const summary = trend.data?.summary;
+  const series = trend.data?.daily_trends ?? [];
+  const statuses = new Map(trend.data?.status_distribution.map((entry) => [entry.status, entry.count]));
+  const watch = products.data?.filter((product) => product.is_active && product.stock_quantity <= (product.low_stock_threshold ?? 10));
+  const attention = signals.data?.exception_breakdown?.filter((entry) => entry.count > 0) ?? [];
+  const refreshing = trend.isFetching || signals.isFetching || orders.isFetching || products.isFetching;
+  const lastSync = trend.dataUpdatedAt ? new Date(trend.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : null;
+  const orderChange = summary ? summary.total_orders - summary.previous_period_orders : undefined;
+  const metrics = [
+    { label: "Orders received", value: summary && number.format(summary.total_orders), note: orderChange === undefined ? "Previous period" : `${orderChange > 0 ? "+" : ""}${number.format(orderChange)} vs previous period` },
+    { label: "In fulfillment", value: summary && number.format(summary.in_progress), note: "Orders still processing" },
+    { label: "Dispatched", value: summary && number.format(summary.dispatched_orders), note: summary?.total_orders ? `${summary.success_rate_pct}% of orders` : "Share of orders" },
+    { label: "Dispatched order value", value: summary && money.format(summary.total_value), note: "Based on recorded order totals" },
+  ];
+
+  return (
+    <div className="of-overview animate-page-enter">
+      <section className="of-overview__hero">
+        <div>
+          <p className="of-kicker"><span /> Operations overview</p>
+          <h1>Fulfillment overview</h1>
+          <p>Orders, exceptions, and the state of your inventory.</p>
+        </div>
+        <img src="/warehouse-editorial.webp" alt="" />
+        <div className="of-overview__actions">
+          {onNavigateToCreate && <Button variant="primary" leftIcon={<Plus size={15} />} onClick={onNavigateToCreate}>New order</Button>}
+        </div>
+      </section>
+      <div className="of-overview__toolbar">
+        <label><CalendarDays size={16} /><select value={days} onChange={(event) => setDays(Number(event.target.value))} aria-label="Reporting period">
+          <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option>
+        </select></label>
+        <div>
+          {lastSync && <span role={trend.isError ? "status" : undefined}>{trend.isError ? "Showing saved data" : `Synced at ${lastSync}`}</span>}
+          <Button size="sm" variant="secondary" disabled={refreshing} leftIcon={<RefreshCw size={14} />} onClick={() => {
+            void Promise.all([trend.refetch(), signals.refetch(), orders.refetch(), products.refetch()]);
+          }}>Refresh</Button>
+        </div>
+      </div>
+      <section className="of-panel" aria-label="Order totals">
+        <div className="of-kpis">
+          {metrics.map((item) => <div key={item.label}>
+            <span>{item.label}</span>
+            {trend.isPending ? <Skeleton className="h-9 w-20 my-1" /> : <strong>{item.value ?? "—"}</strong>}
+            <small>{item.note}</small>
+          </div>)}
+        </div>
+        {trend.isError && <Unavailable error={trend.error} retry={() => void trend.refetch()} signIn={onRequireAuth} />}
+      </section>
+      <section className="of-panel">
+        <div className="of-panel__heading"><div><h2>Fulfillment pipeline</h2><p>Orders by current stage within the selected period</p></div></div>
+        <div className="of-pipeline">
+          {stages.map(({ status, label, icon: Icon }) => (
+            <button type="button" key={status} disabled={!trend.data} onClick={() => onFilterOrders(status)}>
+              <span className="of-pipeline__icon"><Icon size={16} /></span>
+              <span>{label}</span>
+              <strong>{trend.data ? number.format(statuses.get(status) ?? 0) : "—"}</strong>
+              <ArrowUpRight size={15} className="of-pipeline__arrow" />
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="of-dashboard-grid">
+        <section className="of-panel">
+          <div className="of-panel__heading">
+            <div><h2>Order volume and dispatches</h2><p>Orders received and dispatched by order date</p></div>
+            {onNavigateToAnalytics && <button className="of-text-action" onClick={onNavigateToAnalytics}>Analytics <ArrowRight size={15} /></button>}
+          </div>
+          {trend.isPending ? <Skeleton className="h-60 m-5" /> : series.length ? (
+            <>
+              <div className="of-chart-key"><span>Orders received</span><span>Dispatched</span></div>
+              <div className="of-chart" aria-label={`${series.length} days with recorded orders. ${summary?.total_orders} received and ${summary?.dispatched_orders} dispatched in the reporting period.`} role="img">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={series} margin={{ left: -15, right: 14, top: 10, bottom: 8 }}>
+                    <CartesianGrid vertical={false} stroke="var(--border-default)" />
+                    <XAxis dataKey="date" tickFormatter={dateLabel} tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={22} />
+                    <YAxis allowDecimals={false} tick={{ fill: "var(--text-muted)", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip labelFormatter={(value) => dateLabel(String(value))} contentStyle={{ background: "var(--bg-surface)", color: "var(--text-primary)", border: "1px solid var(--border-default)" }} />
+                    <Area dataKey="orders" name="Received" type="monotone" stroke="var(--accent-primary)" fill="var(--accent-tint)" strokeWidth={2} isAnimationActive={false} />
+                    <Area dataKey="dispatched" name="Dispatched" type="monotone" stroke="var(--status-warning)" fill="transparent" strokeWidth={2} isAnimationActive={false} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          ) : <div className="of-widget-empty"><ChartNoAxesCombined size={24} /><p>{trend.isError ? "The volume trend is unavailable." : "No orders were recorded for this period."}</p></div>}
+        </section>
+        <section className="of-panel of-attention">
+          <div className="of-panel__heading"><div><h2>Needs attention</h2><p>Current exceptions and inventory risks</p></div></div>
+          {signals.isPending && <Skeleton className="h-20 m-4" />}
+          {signals.isError && <Unavailable error={signals.error} retry={() => void signals.refetch()} signIn={onRequireAuth} />}
+          {signals.data && (
+            <div className="of-attention__list">
+              {attention.length ? attention.slice(0, 4).map((entry) => (
+                <button key={entry.status} type="button" onClick={() => onFilterOrders(entry.status)}><span>{entry.label}</span><strong>{entry.count}</strong><ArrowRight size={14} /></button>
+              )) : <p>No active exceptions.</p>}
+            </div>
+          )}
+          {products.isError && <Unavailable error={products.error} retry={() => void products.refetch()} />}
+          {watch && <button className="of-stock-link" onClick={onNavigateToInventory}><Box size={16} /><span>{watch.length} {watch.length === 1 ? "SKU" : "SKUs"} at or below threshold</span><ArrowRight size={15} /></button>}
+          <div className="of-attention__actions">
+            {onNavigateToFraud && <button className="of-text-action" onClick={onNavigateToFraud}>Risk review</button>}
+            {onNavigateToExceptions && <button className="of-text-action" onClick={onNavigateToExceptions}>All exceptions</button>}
+          </div>
+        </section>
+      </div>
+      <section className="of-panel">
+        <div className="of-panel__heading"><div><h2>Recent orders</h2><p>Latest submissions across all periods</p></div><button className="of-text-action" onClick={() => onFilterOrders("ALL")}>All orders <ArrowRight size={15} /></button></div>
+        {orders.isPending && <Skeleton className="h-28 m-5" />}
+        {orders.isError && <Unavailable error={orders.error} retry={() => void orders.refetch()} signIn={onRequireAuth} />}
+        {orders.data && (orders.data.items.length ? <ul className="of-order-feed">
+          {orders.data.items.map((order) => <li key={order.order_id}>
+            <button type="button" onClick={() => onViewOrder(order.order_id)} aria-label={`Open order ${order.order_id}`}>
+              <span className="font-mono">{order.order_id}</span><span>{order.customer_name || order.customer_id}</span>
+              <StatusBadge status={order.status} /><ArrowUpRight size={15} />
+            </button>
+          </li>)}
+        </ul> : <p className="of-widget-empty">There are no orders in this workspace yet.</p>)}
+      </section>
+    </div>
+  );
+}

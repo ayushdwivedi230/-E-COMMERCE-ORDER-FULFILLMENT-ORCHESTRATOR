@@ -1,449 +1,613 @@
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ShieldAlert,
+  ArrowRight,
   CheckCircle2,
-  XCircle,
-  RefreshCw,
-  AlertTriangle,
   History,
-  Info,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
 } from "lucide-react";
-import { fetchHeldOrders, overrideHeldOrder, rejectHeldOrder, fetchCustomerMemory } from "../api";
-import type { HeldOrder, CustomerHistoryStats } from "../types";
+import {
+  ApiError,
+  fetchAuditEvents,
+  fetchCustomerMemory,
+  fetchDashboardAnalytics,
+  fetchHeldOrders,
+  overrideHeldOrder,
+  rejectHeldOrder,
+} from "../api";
+import { queryKeys } from "../api/queryClient";
+import { FraudProtectionIllustration } from "../components/illustrations/LogisticsIllustrations";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Input,
+  PageHeader,
+  SearchField,
+  SectionHeader,
+  Skeleton,
+  StatusBadge,
+  Tabs,
+  useToast,
+} from "../components/ui";
 
 interface FraudReviewPageProps {
   onViewOrderDetails?: (orderId: string) => void;
   onRefreshMetrics?: () => void;
+  onRequireAuth?: () => void;
 }
 
 export const FraudReviewPage: React.FC<FraudReviewPageProps> = ({
   onViewOrderDetails,
   onRefreshMetrics,
+  onRequireAuth,
 }) => {
-  const [heldOrders, setHeldOrders] = useState<HeldOrder[]>([]);
+  const { pushToast } = useToast();
+  const qc = useQueryClient();
+
+  const [tab, setTab] = useState<"pending" | "history">("pending");
+  const [queueFilter, setQueueFilter] = useState("");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [customerStats, setCustomerStats] = useState<CustomerHistoryStats | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [actionLoading, setActionLoading] = useState<boolean>(false);
-  const [auditorNotes, setAuditorNotes] = useState<string>("");
-  const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [auditorNotes, setAuditorNotes] = useState("");
+  const [confirmRejectOpen, setConfirmRejectOpen] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  const loadQueue = async () => {
-    try {
-      setLoading(true);
-      const data = await fetchHeldOrders();
-      setHeldOrders(data);
-      if (data.length > 0 && !selectedOrderId) {
-        setSelectedOrderId(data[0].order_id);
-      } else if (data.length === 0) {
-        setSelectedOrderId(null);
-        setCustomerStats(null);
-      }
-    } catch (e: any) {
-      console.error("Failed to load held orders queue:", e);
-    } finally {
-      setLoading(false);
+  const {
+    data: rawHeld = [],
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.heldOrders,
+    queryFn: ({ signal }) => fetchHeldOrders(signal),
+    refetchInterval: 20_000,
+  });
+
+  // Focus Fraud Review queue on fraud-escalated holds (HELD / HELD_FOR_REVIEW)
+  const fraudQueue = useMemo(() => {
+    const q = queueFilter.trim().toLowerCase();
+    return rawHeld
+      .filter((o) => o.status === "HELD" || o.status === "HELD_FOR_REVIEW")
+      .filter(
+        (o) =>
+          !q ||
+          o.order_id.toLowerCase().includes(q) ||
+          o.customer_id.toLowerCase().includes(q) ||
+          (o.customer_name || "").toLowerCase().includes(q),
+      );
+  }, [rawHeld, queueFilter]);
+
+  const effectiveSelectedId = useMemo(() => {
+    if (selectedOrderId && fraudQueue.some((o) => o.order_id === selectedOrderId)) {
+      return selectedOrderId;
     }
+    return fraudQueue.length > 0 ? fraudQueue[0].order_id : null;
+  }, [fraudQueue, selectedOrderId]);
+
+  const selectedOrder =
+    fraudQueue.find((o) => o.order_id === effectiveSelectedId) || null;
+
+  const { data: customerStats } = useQuery({
+    queryKey: queryKeys.customerMemory(selectedOrder?.customer_id || "__none__"),
+    queryFn: ({ signal }) => fetchCustomerMemory(selectedOrder!.customer_id, signal),
+    enabled: Boolean(selectedOrder?.customer_id),
+    staleTime: 30_000,
+  });
+
+  const { data: reviewHistory, isLoading: historyLoading } = useQuery({
+    queryKey: queryKeys.auditEvents({ tab: "fraud-history" }),
+    queryFn: ({ signal }) =>
+      fetchAuditEvents({ event_type: "ORDER_STATE", limit: 30, signal }),
+    enabled: tab === "history",
+  });
+
+  const { data: riskAnalytics } = useQuery({
+    queryKey: queryKeys.dashboardAnalytics,
+    queryFn: ({ signal }) => fetchDashboardAnalytics(signal),
+    staleTime: 30_000,
+  });
+
+  const fraudDecisionEvents = useMemo(() => {
+    if (!reviewHistory?.items) return [];
+    return reviewHistory.items.filter(
+      (ev) =>
+        ev.from_status === "HELD" ||
+        ev.from_status === "HELD_FOR_REVIEW" ||
+        ev.to_status === "REJECTED_FRAUD" ||
+        ev.to_status === "HELD",
+    );
+  }, [reviewHistory]);
+
+  const invalidateAfterDecision = async () => {
+    await qc.invalidateQueries({ queryKey: queryKeys.heldOrders });
+    await qc.invalidateQueries({ queryKey: ["orders"] });
+    await qc.invalidateQueries({ queryKey: ["audit"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.notifications });
+    if (onRefreshMetrics) onRefreshMetrics();
   };
 
-  useEffect(() => {
-    loadQueue();
-  }, []);
-
-  const selectedOrder = heldOrders.find((o) => o.order_id === selectedOrderId);
-
-  // Load customer memory whenever selected order changes
-  useEffect(() => {
-    if (selectedOrder?.customer_id) {
-      fetchCustomerMemory(selectedOrder.customer_id)
-        .then((stats) => setCustomerStats(stats))
-        .catch(() => setCustomerStats(null));
-    } else {
-      setCustomerStats(null);
-    }
-  }, [selectedOrder?.customer_id]);
-
-  const handleApprove = async () => {
-    if (!selectedOrderId) return;
-    setActionLoading(true);
-    setStatusMessage(null);
-    try {
-      await overrideHeldOrder(selectedOrderId, auditorNotes || "Auditor manual verification passed");
-      setStatusMessage({
-        type: "success",
-        text: `Order ${selectedOrderId} approved. Resumed pipeline: pricing applied & carrier tracking generated.`,
-      });
+  const approveMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      overrideHeldOrder(orderId, auditorNotes.trim() || "Auditor manual verification passed"),
+    onSuccess: async (_, orderId) => {
+      const msg = `Order ${orderId} approved. Resumed pipeline: pricing applied & carrier tracking generated.`;
+      setStatusMessage({ type: "success", text: msg });
       setAuditorNotes("");
-      await loadQueue();
-      if (onRefreshMetrics) onRefreshMetrics();
-    } catch (e: any) {
-      setStatusMessage({ type: "error", text: e.message || "Failed to approve held order" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
+      pushToast("success", `Approved ${orderId}`, "Stock re-reserved and order dispatched.");
+      await invalidateAfterDecision();
+    },
+    onError: async (err: unknown) => {
+      const isConflict = err instanceof ApiError && (err.status === 409 || err.status === 404);
+      const msg = isConflict
+        ? "Concurrent review conflict: another auditor already processed this order. Queue refreshed."
+        : err instanceof Error
+          ? err.message
+          : "Failed to approve held order";
+      setStatusMessage({ type: "error", text: msg });
+      pushToast("error", isConflict ? "Concurrent Modification" : "Approval Failed", msg);
+      if (isConflict) await refetch();
+    },
+  });
 
-  const handleReject = async () => {
-    if (!selectedOrderId) return;
-    if (!confirm(`Are you sure you want to permanently reject Order ${selectedOrderId}? Reserved inventory will be released.`)) return;
-    setActionLoading(true);
-    setStatusMessage(null);
-    try {
-      await rejectHeldOrder(selectedOrderId, auditorNotes || "Rejected by fraud compliance auditor");
-      setStatusMessage({
-        type: "success",
-        text: `Order ${selectedOrderId} permanently rejected. Inventory reservation released.`,
-      });
+  const rejectMutation = useMutation({
+    mutationFn: (orderId: string) =>
+      rejectHeldOrder(
+        orderId,
+        auditorNotes.trim() || "Rejected by fraud compliance auditor",
+      ),
+    onSuccess: async (_, orderId) => {
+      setConfirmRejectOpen(false);
+      const msg = `Order ${orderId} permanently rejected. Inventory reservation released.`;
+      setStatusMessage({ type: "success", text: msg });
       setAuditorNotes("");
-      await loadQueue();
-      if (onRefreshMetrics) onRefreshMetrics();
-    } catch (e: any) {
-      setStatusMessage({ type: "error", text: e.message || "Failed to reject order" });
-    } finally {
-      setActionLoading(false);
-    }
-  };
+      pushToast("info", `Rejected ${orderId}`, "Order cancelled and reservations released.");
+      await invalidateAfterDecision();
+    },
+    onError: async (err: unknown) => {
+      setConfirmRejectOpen(false);
+      const isConflict = err instanceof ApiError && (err.status === 409 || err.status === 404);
+      const msg = isConflict
+        ? "Concurrent review conflict: order state changed before rejection completed."
+        : err instanceof Error
+          ? err.message
+          : "Failed to reject held order";
+      setStatusMessage({ type: "error", text: msg });
+      pushToast("error", "Rejection Failed", msg);
+      if (isConflict) await refetch();
+    },
+  });
 
-  const activeReview = selectedOrder?.fraud_reviews?.[0];
+  const activeReview =
+    selectedOrder && selectedOrder.fraud_reviews.length > 0
+      ? selectedOrder.fraud_reviews[0]
+      : null;
 
-  const parsedReasons: string[] = (() => {
-    if (!activeReview?.reasons) return [];
-    if (Array.isArray(activeReview.reasons)) return activeReview.reasons;
-    if (typeof activeReview.reasons === "string") {
-      try {
-        const parsed = JSON.parse(activeReview.reasons);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {
-        // fallback to string value
-      }
-      return [activeReview.reasons];
-    }
-    return [];
-  })();
+  const isAuthError =
+    error instanceof ApiError
+      ? error.status === 401 || error.status === 403
+      : error instanceof Error &&
+      (error.message.toLowerCase().includes("authentication") ||
+        error.message.toLowerCase().includes("access denied"));
+
+  const isBusy = approveMutation.isPending || rejectMutation.isPending;
 
   return (
-    <div className="space-y-6">
-      {/* Alert Message Banner */}
+    <div className="space-y-5">
+      <PageHeader
+        title="Fraud Escalation Console"
+        description="Evaluate deterministic fraud risk flags alongside non-authoritative AI summaries, inspect customer history, and commit auditable compliance decisions."
+        meta={
+          <Badge tone={fraudQueue.length > 0 ? "error" : "success"} mono>
+            {fraudQueue.length} HELD
+          </Badge>
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            <Tabs
+              value={tab}
+              onChange={(v) => setTab(v as "pending" | "history")}
+              items={[
+                { id: "pending", label: `Pending (${fraudQueue.length})` },
+                { id: "history", label: "Review History" },
+              ]}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={isFetching}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => refetch()}
+            >
+              Refresh
+            </Button>
+          </div>
+        }
+      />
+
       {statusMessage && (
         <div
-          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between ${
-            statusMessage.type === "success"
-              ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
-              : "bg-rose-950/60 border-rose-800 text-rose-300"
-          }`}
+          className={`px-4 py-3 rounded-[6px] border text-[13px] flex items-center justify-between ${statusMessage.type === "success"
+              ? "bg-[var(--status-success-bg)] border-[var(--status-success-border)] text-[var(--status-success)]"
+              : "bg-[var(--status-error-bg)] border-[var(--status-error-border)] text-[var(--status-error)]"
+            }`}
         >
           <span>{statusMessage.text}</span>
-          <button
-            onClick={() => setStatusMessage(null)}
-            className="text-sm font-bold opacity-80 hover:opacity-100"
-          >
-            &times;
-          </button>
         </div>
       )}
 
-      {/* Main Grid: Queue on Left, Audit Console on Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Held Orders Queue */}
-        <div className="lg:col-span-4 space-y-3">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-rose-400" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                Escalation Queue ({heldOrders.length})
-              </h3>
+      {isAuthError ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-6 flex items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Fraud Auditor or Admin Access Required
             </div>
-            <button
-              onClick={loadQueue}
-              disabled={loading}
-              className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 transition"
-              title="Refresh queue"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
+            <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+              {error instanceof Error ? error.message : "Protected compliance endpoint"}
+            </p>
           </div>
-
-          {loading && heldOrders.length === 0 ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-xs">
-              <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-indigo-500" />
-              Loading held orders queue...
-            </div>
-          ) : heldOrders.length === 0 ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-xs space-y-2">
-              <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-              <p className="font-bold text-slate-200">Queue is Clear</p>
-              <p className="text-[11px] text-slate-400">
-                All incoming transactions have passed automated risk validation or have been resolved.
-              </p>
-            </div>
+          {onRequireAuth && (
+            <Button variant="primary" size="sm" onClick={onRequireAuth}>
+              Sign In
+            </Button>
+          )}
+        </div>
+      ) : tab === "history" ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-4">
+          <SectionHeader
+            title="Immutable Fraud & Escalation Audit Trail"
+            description="Persisted state transitions involving HELD, FRAUD_CHECKED overrides, and REJECTED_FRAUD closures."
+          />
+          {historyLoading ? (
+            <Skeleton className="h-56 w-full" />
+          ) : fraudDecisionEvents.length === 0 ? (
+            <EmptyState
+              title="No historical fraud decisions recorded"
+              icon={<History className="w-6 h-6" />}
+            />
           ) : (
-            <div className="space-y-2">
-              {heldOrders.map((order) => {
-                const isSelected = order.order_id === selectedOrderId;
-                const review = order.fraud_reviews?.[0];
-
-                return (
-                  <div
-                    key={order.order_id}
-                    onClick={() => setSelectedOrderId(order.order_id)}
-                    className={`p-3.5 rounded-xl border transition cursor-pointer ${
-                      isSelected
-                        ? "bg-slate-800/90 border-indigo-500 shadow-md shadow-indigo-500/10"
-                        : "bg-slate-900 border-slate-800 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-mono font-bold text-xs text-slate-200">
-                        {order.order_id}
+            <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+              {fraudDecisionEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-[13px]"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => onViewOrderDetails && onViewOrderDetails(ev.entity_id)}
+                        className="font-mono font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {ev.entity_id}
+                      </button>
+                      {ev.from_status && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {ev.from_status} →
+                        </span>
+                      )}
+                      <StatusBadge status={ev.to_status} />
+                      <span className="text-[12px] font-medium text-[var(--text-primary)]">
+                        {ev.actor}
                       </span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">
-                        Score: {order.fraud_score}
-                      </span>
                     </div>
-
-                    <div className="text-xs text-slate-300 font-medium">
-                      {order.customer_name || order.customer_id}
-                    </div>
-
-                    <div className="text-[11px] text-slate-400 truncate mt-1">
-                      {order.hold_reason || review?.ai_explanation || "Held for manual compliance review"}
-                    </div>
+                    {ev.reason && (
+                      <p className="text-[12px] text-[var(--text-secondary)]">{ev.reason}</p>
+                    )}
                   </div>
-                );
-              })}
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : "—"}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
-
-        {/* Right Column: Selected Order Audit Console */}
-        <div className="lg:col-span-8">
-          {selectedOrder ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm space-y-6">
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4 gap-3">
+      ) : error ? (
+        <ErrorState
+          message={error instanceof Error ? error.message : "Failed to load fraud queue"}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        <Skeleton className="h-64 w-full" />
+      ) : fraudQueue.length === 0 && !queueFilter ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-10 text-center space-y-3 shadow-[var(--shadow-card)]">
+          <FraudProtectionIllustration className="w-20 h-20 mx-auto" />
+          <div className="text-[15px] font-semibold text-[var(--text-primary)]">
+            Escalation Queue Is Clear
+          </div>
+          <p className="text-[13px] text-[var(--text-secondary)] max-w-md mx-auto">
+            Zero orders currently exceed deterministic fraud risk thresholds.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {riskAnalytics && (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[10px] p-4 shadow-[var(--shadow-subtle)] grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
+              <div className="flex items-center gap-3">
+                <FraudProtectionIllustration className="w-11 h-11 shrink-0" />
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-slate-100">
-                      Audit Investigation: {selectedOrder.order_id}
-                    </h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">
-                      STATUS: HELD
-                    </span>
+                  <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+                    Evaluated Orders
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Customer: {selectedOrder.customer_name} ({selectedOrder.customer_id})
-                  </p>
-                </div>
-
-                {onViewOrderDetails && (
-                  <button
-                    onClick={() => onViewOrderDetails(selectedOrder.order_id)}
-                    className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 underline"
-                  >
-                    View Full Order Breakdown &rarr;
-                  </button>
-                )}
-              </div>
-
-              {/* Fraud Score Gauge Card */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 bg-slate-950 p-5 rounded-2xl border border-slate-800/80">
-                {/* Score Gauge */}
-                <div className="text-center p-3 border-b md:border-b-0 md:border-r border-slate-800">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-                    Calculated Risk Score
-                  </span>
-                  <div className="text-5xl font-black font-mono text-rose-400">
-                    {selectedOrder.fraud_score}
-                    <span className="text-sm font-normal text-slate-500"> / 100</span>
+                  <div className="text-[18px] font-mono font-semibold tabular-nums">
+                    {riskAnalytics.fraud_stats.total_evaluated}
                   </div>
-                  <span className="inline-block mt-2.5 px-3 py-1 rounded-full text-xs font-bold font-mono bg-rose-950 text-rose-400 border border-rose-800">
-                    HIGH RISK ESCALATION
-                  </span>
-                </div>
-
-                {/* Risk Level & Policy */}
-                <div className="p-3 border-b md:border-b-0 md:border-r border-slate-800 flex flex-col justify-center text-sm">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-                    Risk Classification
-                  </span>
-                  <div className="font-bold text-slate-100 text-base">
-                    Tier: {activeReview?.risk_level || "HIGH"} (Score &ge; 70)
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    Orchestrator Policy: Pipeline immediately halted at Agent 3. Pricing and dispatch blocked.
-                  </p>
-                </div>
-
-                {/* Financial Value at Risk */}
-                <div className="p-3 flex flex-col justify-center text-sm">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400 block mb-1.5">
-                    Cart Value at Risk
-                  </span>
-                  <div className="text-3xl font-black font-mono text-emerald-400">
-                    ${Number(selectedOrder.total_amount || 0).toFixed(2)}
-                  </div>
-                  <span className="text-xs text-slate-400 mt-1.5">
-                    Items reserved pending compliance decision
-                  </span>
                 </div>
               </div>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">Escalation Rate</div>
+                <div className="text-[18px] font-mono font-semibold text-amber-600 tabular-nums">
+                  {riskAnalytics.fraud_stats.escalation_rate}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">High / Med / Low</div>
+                <div className="text-[13px] font-mono font-semibold tabular-nums mt-0.5">
+                  <span className="text-red-600">{riskAnalytics.fraud_stats.high_risk_count}H</span>
+                  {" · "}
+                  <span className="text-amber-600">{riskAnalytics.fraud_stats.medium_risk_count}M</span>
+                  {" · "}
+                  <span className="text-emerald-600">{riskAnalytics.fraud_stats.low_risk_count}L</span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--text-muted)] uppercase">Mean Fraud Score</div>
+                <div className="text-[18px] font-mono font-semibold tabular-nums">
+                  {riskAnalytics.fraud_stats.average_fraud_score} / 100
+                </div>
+              </div>
+            </div>
+          )}
 
-              {/* Detection Trigger Reasons & AI Justification */}
-              <div className="space-y-3.5">
-                <h4 className="text-sm font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  Deterministic Risk Factors Detected
-                </h4>
-                {parsedReasons.length > 0 ? (
-                  <ul className="space-y-2">
-                    {parsedReasons.map((reason, idx) => (
-                      <li
-                        key={idx}
-                        className="p-3 rounded-xl bg-rose-950/40 border border-rose-900/60 text-sm text-rose-200 flex items-start gap-2.5"
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Left Queue Panel */}
+            <div className="lg:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] overflow-hidden shadow-[var(--shadow-subtle)]">
+              <div className="p-3 border-b border-[var(--border-default)] bg-[var(--bg-hover)] space-y-2">
+                <div className="text-[12px] font-semibold text-[var(--text-secondary)] flex items-center justify-between">
+                  <span>Held Orders Queue ({fraudQueue.length})</span>
+                </div>
+                <SearchField
+                  value={queueFilter}
+                  onChange={setQueueFilter}
+                  onSubmit={() => { }}
+                  placeholder="Filter by order or customer..."
+                />
+              </div>
+
+              {fraudQueue.length === 0 ? (
+                <div className="p-5 text-center text-[12px] text-[var(--text-secondary)]">
+                  No queued holds match &ldquo;{queueFilter}&rdquo;.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-default)] max-h-[600px] overflow-y-auto">
+                  {fraudQueue.map((order) => {
+                    const isSelected = order.order_id === effectiveSelectedId;
+                    return (
+                      <button
+                        key={order.order_id}
+                        type="button"
+                        onClick={() => setSelectedOrderId(order.order_id)}
+                        className={`w-full text-left p-3.5 transition-colors cursor-pointer ${isSelected
+                            ? "bg-[var(--accent-tint)] border-l-2 border-l-[var(--accent-primary)]"
+                            : "hover:bg-[var(--bg-hover)]"
+                          }`}
                       >
-                        <span className="w-2 h-2 rounded-full bg-rose-400 mt-1.5 flex-shrink-0" />
-                        <span>{reason}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-slate-400">
-                    {selectedOrder.hold_reason || "Escalated by rule threshold."}
-                  </div>
-                )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[12px] font-semibold text-[var(--text-primary)]">
+                            {order.order_id}
+                          </span>
+                          <Badge tone="error" mono>
+                            {order.fraud_score}/100
+                          </Badge>
+                        </div>
+                        <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)] mt-1">
+                          <span className="truncate">{order.customer_name || order.customer_id}</span>
+                          <span className="font-mono text-[12px] tabular-nums">
+                            ${Number(order.total_amount || 0).toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                          {order.hold_reason || "Escalated for compliance review"}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-                {/* AI Reasoning Text */}
-                {activeReview?.ai_explanation && (
-                  <div className="p-4 rounded-xl bg-slate-950 border border-indigo-900/40 text-sm space-y-1.5">
-                    <span className="text-xs font-bold uppercase tracking-wider text-indigo-400 block">
-                      Contextual AI Reasoning & Audit Trail
-                    </span>
-                    <p className="text-slate-200 leading-relaxed font-sans text-sm">
-                      {activeReview.ai_explanation}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Customer Prior History & Isolation Memory */}
-              {customerStats && (
-                <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-indigo-400" />
-                      Isolated Customer Memory Record
-                    </h4>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      ID: {customerStats.customer_id}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono">
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-[10px] text-slate-400 block font-sans">Delivered Orders</span>
-                      <span className="font-bold text-emerald-400">{customerStats.successful_orders}</span>
+            {/* Center / Right Evidence & Decision Console */}
+            <div className="lg:col-span-8">
+              {selectedOrder ? (
+                <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-5 shadow-[var(--shadow-subtle)] space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--border-default)]">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-[16px] font-semibold font-mono text-[var(--text-primary)]">
+                          {selectedOrder.order_id}
+                        </h2>
+                        <StatusBadge status={selectedOrder.status} />
+                      </div>
+                      <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                        Customer: {selectedOrder.customer_name || "Unknown"} ({selectedOrder.customer_id}) · Value{" "}
+                        <span className="font-mono font-semibold text-[var(--text-primary)]">
+                          ${Number(selectedOrder.total_amount || 0).toFixed(2)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-[10px] text-slate-400 block font-sans">Suspicious Past Orders</span>
-                      <span className="font-bold text-rose-400">{customerStats.suspicious_orders}</span>
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-[10px] text-slate-400 block font-sans">Historical Spend</span>
-                      <span className="font-bold text-slate-200">${Number(customerStats.total_spent || 0).toFixed(2)}</span>
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-[10px] text-slate-400 block font-sans">Suspicion Rate</span>
-                      <span className="font-bold text-amber-400">{customerStats.suspicion_rate}%</span>
-                    </div>
+                    {onViewOrderDetails && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                        onClick={() => onViewOrderDetails(selectedOrder.order_id)}
+                      >
+                        View Order Details
+                      </Button>
+                    )}
                   </div>
 
-                  {/* Prior Orders Mini-Table */}
-                  {customerStats.prior_orders && customerStats.prior_orders.length > 0 && (
-                    <div className="text-[11px] text-slate-400 space-y-1">
-                      <span className="text-[10px] font-semibold text-slate-400 block">
-                        Prior Historical Transactions (Independent of Current Order):
-                      </span>
-                      <div className="space-y-1 max-h-32 overflow-y-auto">
-                        {customerStats.prior_orders.map((po) => (
-                          <div
-                            key={po.id}
-                            className="flex items-center justify-between p-1.5 rounded bg-slate-900/80 border border-slate-800 text-[10px]"
-                          >
-                            <span className="font-mono text-slate-300">{po.order_id}</span>
-                            <span className="text-slate-400">${Number(po.amount).toFixed(2)}</span>
-                            <span
-                              className={`px-1.5 py-0.2 rounded font-mono font-bold ${
-                                po.is_suspicious ? "text-rose-400" : "text-emerald-400"
-                              }`}
-                            >
-                              {po.status}
-                            </span>
-                            <span className="text-slate-500 truncate max-w-[150px]">
-                              {po.notes || "Clean"}
-                            </span>
-                          </div>
-                        ))}
+                  {/* Risk Metrics Strip */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Deterministic Score
+                      </div>
+                      <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--status-error)] mt-1">
+                        {selectedOrder.fraud_score} / 100
+                      </div>
+                    </div>
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Rule Tier
+                      </div>
+                      <div className="text-[14px] font-semibold text-[var(--text-primary)] mt-1.5">
+                        {activeReview?.risk_level || "HIGH"} — Held for Review
+                      </div>
+                    </div>
+                    <div className="border border-[var(--border-default)] rounded-[6px] p-3">
+                      <div className="text-[11px] font-medium text-[var(--text-muted)] uppercase">
+                        Customer Chargebacks / Risk
+                      </div>
+                      <div className="text-[22px] font-semibold font-mono tabular-nums text-[var(--text-primary)] mt-1">
+                        {customerStats ? `${customerStats.suspicious_orders} / ${customerStats.total_orders}` : "—"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Authoritative Deterministic Evidence vs Non-Authoritative AI Summary */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="border border-[var(--status-error-border)] bg-[var(--status-error-bg)] rounded-[6px] p-3.5 text-[13px]">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-error)]">
+                          <ShieldAlert className="w-4 h-4" />
+                          Deterministic Risk Evidence
+                        </span>
+                        <Badge tone="error" mono>
+                          AUTHORITATIVE
+                        </Badge>
+                      </div>
+                      <p className="text-[var(--text-primary)] text-[12px] leading-relaxed">
+                        {selectedOrder.hold_reason || "Fraud risk threshold exceeded."}
+                      </p>
+                    </div>
+
+                    <div className="border border-[var(--border-default)] bg-[var(--bg-hover)] rounded-[6px] p-3.5 text-[13px]">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                          <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+                          AI-Assisted Context Summary
+                        </span>
+                        <Badge tone="neutral" mono>
+                          ADVISORY ONLY
+                        </Badge>
+                      </div>
+                      <p className="text-[var(--text-secondary)] text-[12px] leading-relaxed">
+                        {activeReview?.ai_explanation ||
+                          "No supplemental AI narrative attached to this hold. Rely on deterministic factors and customer history above."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Prior Order History */}
+                  {customerStats && customerStats.prior_orders.length > 0 && (
+                    <div>
+                      <SectionHeader title="Customer Historical Context" className="mb-2" />
+                      <div className="border border-[var(--border-default)] rounded-[6px] overflow-hidden">
+                        <table className="w-full text-left border-collapse text-[12px]">
+                          <thead>
+                            <tr className="border-b border-[var(--border-default)] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                              <th className="py-2 px-3">Prior Order</th>
+                              <th className="py-2 px-3">Status</th>
+                              <th className="py-2 px-3 text-right">Amount</th>
+                              <th className="py-2 px-3">Notes</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border-default)]">
+                            {customerStats.prior_orders.slice(0, 5).map((po) => (
+                              <tr key={po.id}>
+                                <td className="py-2 px-3 font-mono">{po.order_id}</td>
+                                <td className="py-2 px-3">
+                                  <StatusBadge status={po.status} />
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                  ${Number(po.amount || 0).toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-[var(--text-secondary)] truncate max-w-xs">
+                                  {po.notes || "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
                     </div>
                   )}
-                </div>
-              )}
 
-              {/* Auditor Controls & Decision Actions */}
-              <div className="border-t border-slate-800 pt-4 space-y-3">
-                <label className="block text-[11px] font-semibold text-slate-300">
-                  Auditor Verification Notes (Persisted to Order Audit Trail)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Identity verified via phone confirmation; payment approved."
-                  value={auditorNotes}
-                  onChange={(e) => setAuditorNotes(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  {/* Decision Controls */}
+                  <div className="pt-4 border-t border-[var(--border-default)] space-y-3">
+                    <Input
+                      label="Auditor Decision Rationale (Persisted to order_events & FraudReview)"
+                      value={auditorNotes}
+                      onChange={(e) => setAuditorNotes(e.target.value)}
+                      placeholder="Identity verified via phone confirmation; payment approved."
+                    />
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <Button
+                        variant="primary"
+                        loading={approveMutation.isPending}
+                        disabled={isBusy}
+                        leftIcon={<CheckCircle2 className="w-4 h-4" />}
+                        onClick={() => approveMutation.mutate(selectedOrder.order_id)}
+                        className="flex-1"
+                      >
+                        Approve & Resume Fulfillment
+                      </Button>
+                      <Button
+                        variant="danger"
+                        loading={rejectMutation.isPending}
+                        disabled={isBusy}
+                        leftIcon={<XCircle className="w-4 h-4" />}
+                        onClick={() => setConfirmRejectOpen(true)}
+                        className="flex-1"
+                      >
+                        Permanently Reject Order
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <EmptyState
+                  title="Select a held order"
+                  description="Choose an order from the queue to inspect evidence."
                 />
-
-                <div className="flex items-center gap-3 pt-1">
-                  {/* Approve Button */}
-                  <button
-                    onClick={handleApprove}
-                    disabled={actionLoading}
-                    className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg shadow text-xs flex items-center justify-center gap-2 transition disabled:opacity-50"
-                  >
-                    {actionLoading ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4" />
-                    )}
-                    <span>Approve & Resume Fulfillment</span>
-                  </button>
-
-                  {/* Reject Button */}
-                  <button
-                    onClick={handleReject}
-                    disabled={actionLoading}
-                    className="flex-1 py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg shadow text-xs flex items-center justify-center gap-2 transition disabled:opacity-50"
-                  >
-                    {actionLoading ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <XCircle className="w-4 h-4" />
-                    )}
-                    <span>Reject & Release Stock</span>
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
-          ) : (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-12 text-center text-slate-500 shadow-sm">
-              <Info className="w-10 h-10 mx-auto text-slate-600 mb-2" />
-              <p className="text-sm font-semibold text-slate-400">No Order Selected</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Select an order from the escalation queue on the left to review its risk factors and audit history.
-              </p>
-            </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmRejectOpen}
+        onClose={() => setConfirmRejectOpen(false)}
+        onConfirm={() => {
+          if (effectiveSelectedId) rejectMutation.mutate(effectiveSelectedId);
+        }}
+        title={`Reject Order ${effectiveSelectedId || ""}`}
+        message="This transitions the order to REJECTED_FRAUD, keeps inventory reservations released, and records an outbox cancellation notice."
+        confirmLabel="Reject Permanently"
+        danger
+        loading={rejectMutation.isPending}
+      />
     </div>
   );
 };

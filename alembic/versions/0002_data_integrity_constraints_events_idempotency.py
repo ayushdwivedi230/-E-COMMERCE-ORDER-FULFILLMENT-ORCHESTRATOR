@@ -31,7 +31,14 @@ def upgrade() -> None:
         batch_op.create_index("ix_orders_status_created_at", ["status", "created_at"])
 
     with op.batch_alter_table("inventory_reservations") as batch_op:
-        batch_op.add_column(sa.Column("sku", sa.String(length=50), nullable=False, server_default=""))
+        batch_op.add_column(sa.Column("sku", sa.String(length=50), nullable=True))
+
+    op.execute(
+        "UPDATE inventory_reservations SET sku = "
+        "(SELECT products.sku FROM products WHERE products.id = inventory_reservations.product_id)"
+    )
+    with op.batch_alter_table("inventory_reservations") as batch_op:
+        batch_op.alter_column("sku", existing_type=sa.String(length=50), nullable=False)
         batch_op.create_index("ix_inventory_reservations_sku", ["sku"])
         batch_op.create_index("ix_inventory_reservations_status", ["status"])
         batch_op.create_index("ix_inventory_reservations_expires_at", ["expires_at"])

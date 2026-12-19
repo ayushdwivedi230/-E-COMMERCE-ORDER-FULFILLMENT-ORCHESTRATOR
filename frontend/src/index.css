@@ -1,30 +1,155 @@
 @import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+@import "./orderflow.css";
 
-body {
-  margin: 0;
-  background-color: #020617;
-  color: #f8fafc;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  -webkit-font-smoothing: antialiased;
+:root {
+  --bg-app: #f7f8f4;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef1ea;
+  --bg-hover: #f2f5ef;
+  --bg-sidebar: #f0f2ec;
+  --bg-sidebar-elevated: #e5ece4;
+  --border-sidebar: #dce2d9;
+  --text-sidebar: #34473f;
+  --text-sidebar-muted: #54675c;
+  --text-primary: #252b30;
+  --text-secondary: #47594f;
+  --text-muted: #57695e;
+  --border-default: #dee5dc;
+  --border-strong: #bdcbbf;
+  --accent-primary: #126d59;
+  --text-on-accent: #ffffff;
+  --accent-hover: #0b5142;
+  --accent-indigo: #3e6861;
+  --accent-purple: #665b42;
+  --accent-teal: #16826d;
+  --accent-tint: #e1eee5;
+  --brand-forest: #172d28;
+  --status-success: #059669;
+  --status-success-bg: #ecfdf5;
+  --status-success-border: #a7f3d0;
+  --status-warning: #8d5a19;
+  --status-warning-bg: #fffbeb;
+  --status-warning-border: #fde68a;
+  --status-error: #dc2626;
+  --status-error-bg: #fef2f2;
+  --status-error-border: #fecaca;
+  --status-info: #206958;
+  --status-info-bg: #eaf4ee;
+  --status-info-border: #b9dacc;
+  --status-purple: #7c3aed;
+  --status-purple-bg: #f5f3ff;
+  --status-purple-border: #ddd6fe;
+  --radius-control: 8px;
+  --shadow-subtle: 0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.04);
+  --shadow-card: 0 4px 16px -4px rgba(15, 23, 42, 0.06), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+  --shadow-popover: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-html.light body {
-  background-color: #f8fafc;
-  color: #0f172a;
+html.dark {
+  --bg-app: #111c19;
+  --bg-surface: #1b2924;
+  --bg-subtle: #23362e;
+  --bg-hover: #263a32;
+  --bg-sidebar: #14221c;
+  --bg-sidebar-elevated: #263a32;
+  --border-sidebar: #34483c;
+  --text-sidebar: #dbe8de;
+  --text-sidebar-muted: #9ab2a2;
+  --text-primary: #f0f5ed;
+  --text-secondary: #bccdc0;
+  --text-muted: #a4b7aa;
+  --border-default: #34483c;
+  --border-strong: #506b5c;
+  --accent-primary: #74d9bd;
+  --text-on-accent: #14241d;
+  --accent-hover: #a0ebd5;
+  --accent-indigo: #86c8ba;
+  --accent-purple: #cac495;
+  --accent-teal: #2dd4bf;
+  --accent-tint: #2a493b;
+  --status-success: #34d399;
+  --status-success-bg: rgba(5, 150, 105, 0.18);
+  --status-success-border: rgba(52, 211, 153, 0.3);
+  --status-warning: #fbbf24;
+  --status-warning-bg: rgba(217, 119, 6, 0.18);
+  --status-warning-border: rgba(251, 191, 36, 0.3);
+  --status-error: #f87171;
+  --status-error-bg: rgba(220, 38, 38, 0.18);
+  --status-error-border: rgba(248, 113, 113, 0.3);
+  --status-info: #60a5fa;
+  --status-info-bg: rgba(37, 99, 235, 0.18);
+  --status-info-border: rgba(96, 165, 250, 0.3);
+  --status-purple: #c4b5fd;
+  --status-purple-bg: rgba(124, 58, 237, 0.18);
+  --status-purple-border: rgba(167, 139, 250, 0.3);
 }
 
-/* Custom sleek scrollbar */
+@layer base {
+  body {
+    margin: 0;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-enter {
+  animation: pageEnter 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .animate-page-enter,
+  .react-flow__edge-path {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Precision hairline scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
+
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
 ::-webkit-scrollbar-thumb {
-  background: #334155;
-  border-radius: 9999px;
+  background: var(--border-strong);
+  border-radius: 3px;
 }
+
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: var(--text-secondary);
 }

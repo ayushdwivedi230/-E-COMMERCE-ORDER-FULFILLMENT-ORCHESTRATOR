@@ -1,5 +1,6 @@
+from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -22,3 +23,29 @@ class ProductCreate(ProductBase):
 class ProductResponse(ProductBase):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    reserved_quantity: int = 0
+    on_hand_quantity: int = 0
+    low_stock_threshold: int = 10
+    stock_status: str = "IN_STOCK"
+
+
+class ProductReservationItem(BaseModel):
+    id: str
+    order_id: str
+    sku: str
+    quantity_reserved: int
+    status: str
+    order_status: Optional[str] = None
+    expires_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class ProductReservationsResponse(BaseModel):
+    product: ProductResponse
+    reservations: List[ProductReservationItem]
+
+
+class RestockRequest(BaseModel):
+    quantity: int = Field(..., ge=1, le=10000)
+    reason: str = Field(..., min_length=5, max_length=300)

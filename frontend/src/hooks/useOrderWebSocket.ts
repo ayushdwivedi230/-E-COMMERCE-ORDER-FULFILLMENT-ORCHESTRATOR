@@ -1,75 +1,68 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
+import { fetchOrderStreamTicket, ROOT_BASE } from "../api";
+import { apiConfiguration, orderStreamUrl } from "../api/config";
 
-export interface WebSocketMessage {
-  type: "ORDER_PROCESSED" | "ORDER_OVERRIDDEN" | "ORDER_REJECTED" | string;
-  data: any;
-}
-
-function getWebSocketUrl(): string {
-  if (import.meta.env.VITE_WS_URL) {
-    return import.meta.env.VITE_WS_URL;
-  }
-  if (import.meta.env.VITE_API_URL) {
-    const wsProto = import.meta.env.VITE_API_URL.startsWith("https") ? "wss" : "ws";
-    const host = import.meta.env.VITE_API_URL.replace(/^https?:\/\//, "").replace(/\/$/, "");
-    return `${wsProto}://${host}/ws/orders`;
-  }
-  return "ws://localhost:8000/ws/orders";
-}
-
-export function useOrderWebSocket(onEvent?: (msg: WebSocketMessage) => void) {
-  const [isConnected, setIsConnected] = useState<boolean>(false);
-  const [lastEvent, setLastEvent] = useState<WebSocketMessage | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const callbackRef = useRef(onEvent);
+export function useOrderWebSocket(identity: string | undefined, reconcile: () => void) {
+  const [isConnected, setIsConnected] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
   useEffect(() => {
-    callbackRef.current = onEvent;
-  }, [onEvent]);
+    if (!identity || apiConfiguration.problem) return;
+    let stopped = false;
+    let socket: WebSocket | undefined;
+    let retry: number | undefined;
+    let idle: number | undefined;
+    let delay = 1000;
 
-  const connect = useCallback(() => {
-    try {
-      const ws = new WebSocket(getWebSocketUrl());
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setIsConnected(true);
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const parsed: WebSocketMessage = JSON.parse(event.data);
-          setLastEvent(parsed);
-          if (callbackRef.current) {
-            callbackRef.current(parsed);
-          }
-        } catch {
-          // ignore ping/pong or raw strings
-        }
-      };
-
-      ws.onclose = () => {
-        setIsConnected(false);
-        // Attempt reconnection after 3 seconds
-        setTimeout(connect, 3000);
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch {
+    function scheduleReconnect() {
+      window.clearTimeout(idle);
+      if (stopped) return;
       setIsConnected(false);
+      setReconnecting(true);
+      retry = window.setTimeout(open, delay + Math.random() * 500);
+      delay = Math.min(delay * 2, 30_000);
     }
-  }, []);
 
-  useEffect(() => {
-    connect();
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
+    async function open() {
+      try {
+        const ticket = await fetchOrderStreamTicket();
+        if (stopped) return;
+        const stream = new WebSocket(orderStreamUrl(ROOT_BASE, window.location.origin), ["orderflow.v1", ticket]);
+        socket = stream;
+        idle = window.setTimeout(() => stream.close(), 30_000);
+        stream.onmessage = ({ data }) => {
+          if (stopped) return;
+          window.clearTimeout(idle);
+          idle = window.setTimeout(() => stream.close(), 30_000);
+          try {
+            const { type } = JSON.parse(data);
+            if (type === "RESYNC") {
+              delay = 1000;
+              setIsConnected(true);
+              setReconnecting(false);
+            }
+            if (type === "RESYNC" || type === "ORDERS_CHANGED") reconcile();
+          } catch {
+            stream.close();
+          }
+        };
+        stream.onclose = scheduleReconnect;
+        stream.onerror = () => stream.close();
+      } catch {
+        scheduleReconnect();
       }
-    };
-  }, [connect]);
+    }
 
-  return { isConnected, lastEvent };
+    void open();
+    return () => {
+      stopped = true;
+      window.clearTimeout(retry);
+      window.clearTimeout(idle);
+      socket?.close();
+      setIsConnected(false);
+      setReconnecting(false);
+    };
+  }, [identity, reconcile]);
+
+  return { isConnected, reconnecting };
 }

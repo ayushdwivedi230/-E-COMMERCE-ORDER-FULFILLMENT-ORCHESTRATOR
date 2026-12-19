@@ -24,7 +24,7 @@ class ProcessOrderRequest(BaseModel):
     simulate_recent_failed_attempts: Optional[int] = 0
 
 
-class OrderSummaryResponse(BaseModel):
+class CustomerOrderSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     order_id: str
     customer_id: str
@@ -32,7 +32,10 @@ class OrderSummaryResponse(BaseModel):
     item_count: Optional[int] = 0
     status: str
     final_amount: Decimal
-    fraud_score: float
-    hold_reason: Optional[str] = None
     tracking_id: Optional[str] = None
     created_at: datetime
+
+
+class OrderSummaryResponse(CustomerOrderSummary):
+    fraud_score: float
+    hold_reason: Optional[str] = None

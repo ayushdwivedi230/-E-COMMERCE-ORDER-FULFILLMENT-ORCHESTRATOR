@@ -1,305 +1,486 @@
-import React, { useState, useEffect, useMemo } from "react";
-import {
-  Search,
-  RefreshCw,
-  Filter,
-  Eye,
-  CheckCircle2,
-  ShieldAlert,
-  Clock,
-  XCircle,
-  Truck,
-} from "lucide-react";
-import { fetchOrders } from "../api";
+import React, { useEffect, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import { ApiError, fetchOrderDetails, fetchOrdersPaginated } from "../api";
+import { queryKeys } from "../api/queryClient";
 import type { OrderSummary } from "../types";
+import { canAccessPage } from "../utils/rbac";
+import {
+  Button,
+  DataTable,
+  Drawer,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+  Pagination,
+  SearchField,
+  Select,
+  Skeleton,
+  StatusBadge,
+} from "../components/ui";
+import type { ColumnDef } from "../components/ui/DataTable";
 
 interface OrderManagementPageProps {
   onViewOrder: (orderId: string) => void;
   onNavigateToCreate: () => void;
+  onRequireAuth?: () => void;
+  userRole?: string | null;
+}
+
+const PAGE_LIMIT = 15;
+
+function readUrlFilters() {
+  if (typeof window === "undefined") {
+    return { status: "ALL", sortBy: "created_at" as const, sortOrder: "desc" as const, offset: 0, q: "" };
+  }
+  const hash = window.location.hash;
+  const qIdx = hash.indexOf("?");
+  const params = new URLSearchParams(qIdx !== -1 ? hash.slice(qIdx + 1) : "");
+  const sortByRaw = params.get("sort_by");
+  const sortBy: "created_at" | "total_amount" | "status" | "fraud_score" =
+    sortByRaw === "total_amount" || sortByRaw === "status" || sortByRaw === "fraud_score"
+      ? sortByRaw
+      : "created_at";
+  const sortOrder = params.get("sort_order") === "asc" ? "asc" : "desc";
+  const pageNum = Math.max(0, Number(params.get("page") || "0") || 0);
+  return {
+    status: params.get("status") || "ALL",
+    sortBy,
+    sortOrder: sortOrder as "asc" | "desc",
+    offset: pageNum * PAGE_LIMIT,
+    q: params.get("q") || "",
+  };
 }
 
 export const OrderManagementPage: React.FC<OrderManagementPageProps> = ({
   onViewOrder,
   onNavigateToCreate,
+  onRequireAuth,
+  userRole,
 }) => {
-  const [orders, setOrders] = useState<OrderSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
+  const initial = readUrlFilters();
+  const [statusFilter, setStatusFilter] = useState<string>(initial.status);
+  const [sortBy, setSortBy] = useState<"created_at" | "total_amount" | "status" | "fraud_score">(
+    initial.sortBy,
+  );
+  const [sortOrder, setSortOrder] = useState<"asc" | "desc">(initial.sortOrder);
+  const [offset, setOffset] = useState<number>(initial.offset);
+  const [searchInput, setSearchInput] = useState<string>(initial.q);
+  const [debouncedQ, setDebouncedQ] = useState<string>(initial.q);
+  const [previewOrderId, setPreviewOrderId] = useState<string | null>(null);
 
-  // Filters
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-
-  const loadOrders = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const data = await fetchOrders();
-      setOrders(data);
-    } catch (e: any) {
-      setError(e.message || "Failed to load orders");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const isStaff = userRole === "admin" || userRole === "fraud_auditor";
+  const canCreate = canAccessPage(userRole, "create-order");
 
   useEffect(() => {
-    loadOrders();
-  }, []);
+    const t = window.setTimeout(() => {
+      setDebouncedQ(searchInput.trim());
+      setOffset(0);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
 
-  const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
-        o.order_id.toLowerCase().includes(q) ||
-        o.customer_id.toLowerCase().includes(q) ||
-        (o.customer_name && o.customer_name.toLowerCase().includes(q)) ||
-        (o.tracking_id && o.tracking_id.toLowerCase().includes(q));
-
-      const matchesStatus =
-        statusFilter === "ALL" ||
-        (statusFilter === "DISPATCHED" && o.status === "DISPATCHED") ||
-        (statusFilter === "HELD" && o.status === "HELD") ||
-        (statusFilter === "PROCESSING" && (o.status === "PENDING" || o.status === "PROCESSING")) ||
-        (statusFilter === "REJECTED" && (o.status.includes("REJECT") || o.status === "CANCELLED"));
-
-      return matchesSearch && matchesStatus;
-    });
-  }, [orders, searchQuery, statusFilter]);
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "DISPATCHED":
-        return {
-          icon: CheckCircle2,
-          bg: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-          label: "DISPATCHED",
-        };
-      case "HELD":
-        return {
-          icon: ShieldAlert,
-          bg: "bg-rose-500/15 text-rose-400 border-rose-500/30",
-          label: "HELD (FRAUD)",
-        };
-      case "REJECTED_FRAUD":
-      case "CANCELLED":
-        return {
-          icon: XCircle,
-          bg: "bg-red-500/15 text-red-400 border-red-500/30",
-          label: "REJECTED",
-        };
-      default:
-        return {
-          icon: Clock,
-          bg: "bg-amber-500/15 text-amber-400 border-amber-500/30",
-          label: status,
-        };
+  // Persist active filters & pagination in hash URL query params
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const qs = new URLSearchParams();
+    if (statusFilter !== "ALL") qs.set("status", statusFilter);
+    if (sortBy !== "created_at") qs.set("sort_by", sortBy);
+    if (sortOrder !== "desc") qs.set("sort_order", sortOrder);
+    const pageNum = Math.floor(offset / PAGE_LIMIT);
+    if (pageNum > 0) qs.set("page", String(pageNum));
+    if (debouncedQ) qs.set("q", debouncedQ);
+    const queryStr = qs.toString();
+    const targetHash = queryStr ? `#/orders?${queryStr}` : "#/orders";
+    if (window.location.hash.startsWith("#/orders") && window.location.hash !== targetHash) {
+      window.history.replaceState(null, "", targetHash);
     }
+  }, [statusFilter, sortBy, sortOrder, offset, debouncedQ]);
+
+  const queryParams = {
+    limit: PAGE_LIMIT,
+    offset,
+    status: statusFilter,
+    q: debouncedQ,
+    sort_by: sortBy,
+    sort_order: sortOrder,
   };
 
-  const getFraudScoreBadge = (score: number) => {
-    if (score >= 70) {
-      return "bg-rose-500/15 text-rose-400 border-rose-500/30";
+  const {
+    data: page,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.orders(queryParams),
+    queryFn: ({ signal }) => fetchOrdersPaginated({ ...queryParams, signal }),
+    placeholderData: keepPreviousData,
+  });
+
+  const { data: previewDetails, isLoading: previewLoading } = useQuery({
+    queryKey: queryKeys.orderDetails(previewOrderId || "__none__"),
+    queryFn: ({ signal }) => fetchOrderDetails(previewOrderId!, signal),
+    enabled: Boolean(previewOrderId),
+  });
+
+  const rows = page?.items ?? [];
+  const total = page?.total ?? 0;
+
+  const isAuthError =
+    error instanceof ApiError
+      ? error.status === 401 || error.status === 403
+      : error instanceof Error &&
+        (error.message.toLowerCase().includes("authentication") ||
+          error.message.toLowerCase().includes("sign in"));
+
+  const columns: ColumnDef<OrderSummary>[] = [
+    {
+      key: "order_id",
+      header: "Order ID",
+      render: (row) => (
+        <span className="font-mono text-[12px] font-semibold text-[var(--accent-primary)] whitespace-nowrap">
+          {row.order_id}
+        </span>
+      ),
+    },
+    ...(isStaff
+      ? [
+          {
+            key: "customer",
+            header: "Customer",
+            render: (row: OrderSummary) => (
+              <div>
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  {row.customer_name || row.customer_id}
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                  {row.customer_id}
+                </div>
+              </div>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "status",
+      header: "Status",
+      sortable: true,
+      render: (row) => <StatusBadge status={row.status} />,
+    },
+    ...(isStaff
+      ? [
+          {
+            key: "fraud_score",
+            header: "Risk Score",
+            align: "right" as const,
+            sortable: true,
+            render: (row: OrderSummary) => (
+              <span className="font-mono text-[12px] tabular-nums text-[var(--text-secondary)]">
+                {row.fraud_score}/100
+              </span>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "total_amount",
+      header: "Total",
+      align: "right",
+      sortable: true,
+      render: (row) => (
+        <span className="font-mono text-[13px] font-semibold tabular-nums">
+          ${Number(row.final_amount || 0).toFixed(2)}
+        </span>
+      ),
+    },
+    {
+      key: "tracking_id",
+      header: "Tracking",
+      render: (row) => (
+        <span className="font-mono text-[12px] text-[var(--text-secondary)]">
+          {row.tracking_id || "—"}
+        </span>
+      ),
+    },
+    {
+      key: "created_at",
+      header: "Created",
+      align: "right",
+      sortable: true,
+      render: (row) => (
+        <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] whitespace-nowrap">
+          {new Date(row.created_at).toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: "action",
+      header: "",
+      align: "right",
+      render: (row) => (
+        <div onClick={(e) => e.stopPropagation()} className="flex justify-end gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => setPreviewOrderId(row.order_id)}>
+            Preview
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => onViewOrder(row.order_id)}>
+            Open
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const handleSort = (columnKey: string) => {
+    const validKey = columnKey as "created_at" | "total_amount" | "status" | "fraud_score";
+    if (!["created_at", "total_amount", "status", "fraud_score"].includes(validKey)) return;
+    if (sortBy === validKey) {
+      setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(validKey);
+      setSortOrder("desc");
     }
-    if (score >= 30) {
-      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
-    }
-    return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    setOffset(0);
   };
 
   return (
-    <div className="space-y-4">
-      {/* Search and Filters Toolbar */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
-        {/* Search Input */}
-        <div className="relative w-full md:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="Search Order ID, Customer, Tracking..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+    <div className="space-y-5">
+      <PageHeader
+        title={userRole === "customer" ? "My Orders" : "Orders Directory"}
+        description={
+          userRole === "customer"
+            ? "Track your submitted orders, status progression, and carrier tracking manifests."
+            : "Server-paginated, filterable ledger of all fulfillment orders with quick triage drawers."
+        }
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={isFetching}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => refetch()}
+            >
+              Refresh
+            </Button>
+            {canCreate && (
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={onNavigateToCreate}
+              >
+                Create Order
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {/* Filter Toolbar */}
+      <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-4 flex flex-wrap items-end justify-between gap-3 shadow-[var(--shadow-subtle)]">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="w-56">
+            <SearchField
+              value={searchInput}
+              onChange={setSearchInput}
+              onSubmit={() => {}}
+              placeholder={isStaff ? "Order or customer ID" : "Search by order ID"}
+            />
+          </div>
+          <div className="w-48">
+            <Select
+              label="Lifecycle Status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setOffset(0);
+              }}
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="DISPATCHED">Dispatched</option>
+              <option value="RECEIVED,VALIDATED,RESERVED,FRAUD_CHECKED,PRICED">In Flight</option>
+              <option value="HELD,HELD_FOR_REVIEW">Fraud Hold</option>
+              <option value="OUT_OF_STOCK">Out of Stock</option>
+              <option value="RETRYING">Retrying</option>
+              <option value="FAILED_VALIDATION">Failed Validation</option>
+              <option value="DEAD_LETTER">Dead-Letter</option>
+              <option value="FAILED,CANCELLED,REJECTED_FRAUD">Failed / Cancelled</option>
+            </Select>
+          </div>
+          <div className="w-40">
+            <Select
+              label="Sort Column"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(
+                  e.target.value as "created_at" | "total_amount" | "status" | "fraud_score",
+                );
+                setOffset(0);
+              }}
+            >
+              <option value="created_at">Created Time</option>
+              <option value="total_amount">Order Total</option>
+              <option value="status">Status</option>
+              {isStaff && <option value="fraud_score">Fraud Score</option>}
+            </Select>
+          </div>
+        </div>
+        <div className="text-[12px] font-mono tabular-nums text-[var(--text-muted)]">
+          Total: {total}
+        </div>
+      </div>
+
+      {isAuthError ? (
+        <div className="bg-[var(--bg-surface)] border border-[var(--border-default)] rounded-[6px] p-6 flex items-center justify-between gap-4">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
+              Authentication Required
+            </div>
+            <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+              Sign in with a Customer, Fraud Auditor, or Admin account to view orders.
+            </p>
+          </div>
+          {onRequireAuth && (
+            <Button variant="primary" size="sm" onClick={onRequireAuth}>
+              Sign In
+            </Button>
+          )}
+        </div>
+      ) : error ? (
+        <ErrorState
+          message={error instanceof Error ? error.message : "Failed to load orders"}
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        <Skeleton className="h-72 w-full" />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          title="No orders match the current view"
+          description={
+            statusFilter !== "ALL" || debouncedQ
+              ? "Try clearing filters or search terms."
+              : canCreate
+                ? "Create your first order to observe the fulfillment pipeline."
+                : "No orders available yet."
+          }
+          action={
+            statusFilter !== "ALL" || debouncedQ ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setStatusFilter("ALL");
+                  setSearchInput("");
+                  setDebouncedQ("");
+                  setOffset(0);
+                }}
+              >
+                Reset Filters
+              </Button>
+            ) : canCreate ? (
+              <Button size="sm" variant="primary" onClick={onNavigateToCreate}>
+                Create First Order
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : (
+        <div className="space-y-3">
+          <DataTable
+            columns={columns}
+            rows={rows}
+            rowKey={(r) => r.order_id}
+            sortBy={sortBy}
+            sortOrder={sortOrder}
+            onSort={handleSort}
+            onRowClick={(r) => setPreviewOrderId(r.order_id)}
+          />
+          <Pagination
+            total={total}
+            limit={PAGE_LIMIT}
+            offset={offset}
+            onPageChange={setOffset}
           />
         </div>
+      )}
 
-        {/* Filter Tabs & Refresh */}
-        <div className="flex items-center gap-2 w-full md:w-auto justify-between md:justify-end">
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-            <Filter className="w-3.5 h-3.5 text-slate-400 ml-1.5 mr-0.5" />
-            {(["ALL", "DISPATCHED", "HELD", "PROCESSING", "REJECTED"] as const).map((filter) => (
-              <button
-                key={filter}
-                onClick={() => setStatusFilter(filter)}
-                className={`px-2.5 py-1 rounded text-[11px] font-semibold transition ${
-                  statusFilter === filter
-                    ? "bg-indigo-600 text-white shadow"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {filter}
-              </button>
-            ))}
-          </div>
-
-          <button
-            onClick={loadOrders}
-            disabled={loading}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-            title="Refresh order database"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Orders Data Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
-        {loading && orders.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 text-xs">
-            <RefreshCw className="w-6 h-6 animate-spin text-indigo-500 mx-auto mb-2" />
-            Loading live orders...
-          </div>
-        ) : error ? (
-          <div className="p-8 text-center text-rose-400 text-xs">
-            <p className="font-semibold mb-2">{error}</p>
-            <button
-              onClick={loadOrders}
-              className="px-3 py-1 bg-rose-900/50 hover:bg-rose-900 border border-rose-700 text-white rounded text-xs"
-            >
-              Retry
-            </button>
-          </div>
-        ) : filteredOrders.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 space-y-3">
-            <p className="text-sm">No orders matching current search & filter criteria.</p>
-            <button
-              onClick={onNavigateToCreate}
-              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded text-xs"
-            >
-              Place an Order in Create Order Tab
-            </button>
-          </div>
+      {/* Contextual Order Quick Preview Drawer */}
+      <Drawer
+        open={Boolean(previewOrderId)}
+        onClose={() => setPreviewOrderId(null)}
+        title={`Order Preview · ${previewOrderId || ""}`}
+      >
+        {previewLoading ? (
+          <Skeleton className="h-48 w-full" />
+        ) : !previewDetails ? (
+          <EmptyState title="Unable to load preview" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-950/70 border-b border-slate-800 text-xs font-bold uppercase tracking-wider text-slate-300">
-                <tr>
-                  <th className="py-4 px-5">Order ID</th>
-                  <th className="py-4 px-5">Customer</th>
-                  <th className="py-4 px-5">Date & Time</th>
-                  <th className="py-4 px-5">Items</th>
-                  <th className="py-4 px-5">Total Amount</th>
-                  <th className="py-4 px-5">Fraud Risk</th>
-                  <th className="py-4 px-5">Fulfillment Status</th>
-                  <th className="py-4 px-5">Tracking ID</th>
-                  <th className="py-4 px-5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {filteredOrders.map((order) => {
-                  const statusInfo = getStatusBadge(order.status);
-                  const StatusIcon = statusInfo.icon;
-                  const dateStr = order.created_at
-                    ? new Date(order.created_at).toLocaleString([], {
-                        month: "short",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
-                    : "—";
+          <div className="space-y-4 text-[13px]">
+            <div className="flex items-center justify-between">
+              <StatusBadge status={previewDetails.status} />
+              <span className="font-mono font-semibold text-[16px] tabular-nums">
+                ${Number(previewDetails.total_amount || 0).toFixed(2)}
+              </span>
+            </div>
+            <div className="border border-[var(--border-default)] rounded-[6px] p-3 space-y-1.5 text-[12px]">
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">Customer</span>
+                <span className="font-mono">{previewDetails.customer_id}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">Payment</span>
+                <span>{previewDetails.payment_method}</span>
+              </div>
+              {previewDetails.tracking_id && (
+                <div className="flex justify-between">
+                  <span className="text-[var(--text-muted)]">Tracking</span>
+                  <span className="font-mono text-[var(--accent-primary)]">
+                    {previewDetails.tracking_id}
+                  </span>
+                </div>
+              )}
+            </div>
 
-                  return (
-                    <tr
-                      key={order.order_id}
-                      className="hover:bg-slate-800/50 transition cursor-pointer"
-                      onClick={() => onViewOrder(order.order_id)}
-                    >
-                      {/* Order ID */}
-                      <td className="py-4 px-5 font-mono font-bold text-slate-100 text-sm">
-                        {order.order_id}
-                      </td>
+            {previewDetails.hold_reason && (
+              <div className="p-3 rounded-[6px] border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[12px] text-[var(--status-warning)]">
+                {previewDetails.hold_reason}
+              </div>
+            )}
 
-                      {/* Customer */}
-                      <td className="py-4 px-5">
-                        <div className="font-bold text-slate-100 text-sm">
-                          {order.customer_name || order.customer_id}
-                        </div>
-                        <div className="text-xs text-slate-400 font-mono mt-0.5">
-                          {order.customer_id}
-                        </div>
-                      </td>
+            <div>
+              <div className="text-[12px] font-semibold mb-2">
+                Line Items ({previewDetails.items.length})
+              </div>
+              <div className="divide-y divide-[var(--border-default)] border border-[var(--border-default)] rounded-[6px]">
+                {previewDetails.items.map((it, idx) => (
+                  <div key={idx} className="p-2.5 flex justify-between text-[12px]">
+                    <span>
+                      <span className="font-mono font-semibold">{it.sku}</span> · {it.quantity}x
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      ${Number(it.total_price).toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
 
-                      {/* Date */}
-                      <td className="py-4 px-5 text-slate-300 text-xs font-medium">
-                        {dateStr}
-                      </td>
-
-                      {/* Items */}
-                      <td className="py-4 px-5 font-mono text-slate-200 text-sm">
-                        {order.item_count || 1} item(s)
-                      </td>
-
-                      {/* Total Amount */}
-                      <td className="py-4 px-5 font-mono font-bold text-emerald-400 text-base">
-                        ${Number(order.final_amount).toFixed(2)}
-                      </td>
-
-                      {/* Fraud Score */}
-                      <td className="py-4 px-5">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-mono font-bold border ${getFraudScoreBadge(
-                            order.fraud_score
-                          )}`}
-                        >
-                          {order.fraud_score} / 100
-                        </span>
-                      </td>
-
-                      {/* Status */}
-                      <td className="py-4 px-5">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${statusInfo.bg}`}
-                        >
-                          <StatusIcon className="w-3.5 h-3.5" />
-                          {statusInfo.label}
-                        </span>
-                      </td>
-
-                      {/* Tracking ID */}
-                      <td className="py-4 px-5 font-mono text-slate-200 text-sm">
-                        {order.tracking_id ? (
-                          <span className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-                            <Truck className="w-4 h-4" />
-                            {order.tracking_id}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">—</span>
-                        )}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-4 px-5 text-right">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onViewOrder(order.order_id);
-                          }}
-                          className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white transition font-semibold text-xs flex items-center gap-1.5 ml-auto shadow-sm"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          Details
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <Button
+              variant="primary"
+              className="w-full"
+              rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+              onClick={() => {
+                const target = previewOrderId!;
+                setPreviewOrderId(null);
+                onViewOrder(target);
+              }}
+            >
+              Open Full Order Details
+            </Button>
           </div>
         )}
-      </div>
+      </Drawer>
     </div>
   );
 };

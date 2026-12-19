@@ -5,10 +5,11 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 
-from backend.app.api.auth import LoginRequest, RefreshRequest, RegisterRequest, login, refresh_tokens, register_customer
+from backend.app.api.auth import LoginRequest, RegisterRequest, login, register_customer
 from backend.app.api.fraud_review import AuditorDecisionRequest, approve_held_order, list_held_orders, reject_held_order
 from backend.app.api.orders import create_order, get_order_details, get_orders
 from backend.app.config import Settings
@@ -21,7 +22,6 @@ from backend.app.schemas.order import OrderItemInput, ProcessOrderRequest
 from backend.app.schemas.order_state import AddressState, OrderItemState, OrderState, PaymentState
 from backend.app.security.auth import (
     create_access_token,
-    create_refresh_token,
     decode_token,
     hash_password,
     require_roles,
@@ -48,19 +48,22 @@ def test_jwt_expiry_and_token_type_rejection(db_session: Session):
         decode_token(expired_token, expected_type="access")
     assert exc.value.status_code == 401
 
-    refresh_tok = create_refresh_token(user)
+    refresh_tok = create_access_token(user, token_type="order_stream")
     with pytest.raises(HTTPException) as exc_type:
         decode_token(refresh_tok, expected_type="access")
     assert exc_type.value.status_code == 401
 
 
-def test_register_login_and_refresh_flow(db_session: Session):
+def test_register_and_login_flow(db_session: Session):
+    request = Request({"type": "http", "headers": []})
     reg = register_customer(
         RegisterRequest(
             email="newshopper@orderflow.local",
             full_name="New Shopper",
             password="ShopperPassword123!",
         ),
+        request=request,
+        response=Response(),
         db=db_session,
     )
     assert reg.role == "customer"
@@ -68,13 +71,12 @@ def test_register_login_and_refresh_flow(db_session: Session):
 
     logged = login(
         LoginRequest(email="newshopper@orderflow.local", password="ShopperPassword123!"),
+        request=request,
+        response=Response(),
         db=db_session,
     )
     claims = decode_token(logged.access_token, expected_type="access")
     assert claims["email"] == "newshopper@orderflow.local"
-
-    refreshed = refresh_tokens(RefreshRequest(refresh_token=logged.refresh_token), db=db_session)
-    assert refreshed.access_token != logged.access_token
 
 
 def test_rbac_enforcement_customer_vs_auditor(db_session: Session):
@@ -205,7 +207,8 @@ def test_fraud_review_reject_permanently_cancels_order(db_session: Session):
     assert db_order is not None and db_order.status == "REJECTED_FRAUD"
 
 
-def test_production_secret_validation_fails_on_weak_config():
+def test_production_secret_validation_fails_on_weak_config(monkeypatch):
+    monkeypatch.delenv("ECOMMERCE_DATABASE_URL", raising=False)
     weak_jwt = Settings(
         APP_ENV="production",
         JWT_SECRET_KEY="short",
@@ -226,6 +229,10 @@ def test_production_secret_validation_fails_on_weak_config():
         APP_ENV="production",
         JWT_SECRET_KEY="super-secure-production-jwt-secret-key-2026",
         CORS_ORIGINS="https://shop.example.com",
+        DEBUG=False,
+        ENABLE_LLM_REASONING=False,
+        RATE_LIMIT_ENABLED=True,
+        DATABASE_URL="postgresql://orderflow@localhost/orderflow",
     )
     valid_prod.validate_production_secrets()
 
@@ -239,3 +246,38 @@ def test_in_memory_rate_limiter_enforces_quota():
     assert allowed is False
     assert remaining == 0
     in_memory_rate_limiter.reset()
+
+
+def _run_coro_sync(coro):
+    """Drive an in-memory coroutine without opening a selector event loop socketpair."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as exc:
+        return exc.value
+
+
+def test_request_size_limit_middleware_rejects_oversized_payload():
+    from backend.app.security.middleware import RequestSizeLimitMiddleware
+
+    called = False
+
+    async def dummy_app(scope, receive, send):
+        nonlocal called
+        called = True
+
+    middleware = RequestSizeLimitMiddleware(dummy_app, max_bytes=16)
+    sent_messages: list[dict] = []
+
+    async def fake_receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def fake_send(msg: dict):
+        sent_messages.append(msg)
+
+    scope = {"type": "http", "headers": [(b"content-length", b"100")]}
+    _run_coro_sync(middleware(scope, fake_receive, fake_send))
+
+    assert called is False
+    assert sent_messages[0]["type"] == "http.response.start"
+    assert sent_messages[0]["status"] == 413
