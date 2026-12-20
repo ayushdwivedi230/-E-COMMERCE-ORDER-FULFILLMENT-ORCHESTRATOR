@@ -69,7 +69,7 @@ export function AccessPage({ portal, onPortal, onAuthenticated }: {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const registering = mode === "register";
-  const title = mode === "recovery" ? "Reset your password" : registering ? "Create a customer account" : portal === "company" ? "Sign in to your workspace" : "Sign in to track your orders";
+  const title = mode === "recovery" ? "Reset your password" : registering ? (portal === "company" ? "Create your company account" : "Create a customer account") : portal === "company" ? "Sign in to your workspace" : "Sign in to track your orders";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -129,10 +129,10 @@ export function AccessPage({ portal, onPortal, onAuthenticated }: {
               <button className="of-btn of-btn--primary of-form__submit" disabled={pending || Boolean(apiConfiguration.problem)}>{pending ? "Please wait…" : registering ? "Create account" : "Sign in"} <ArrowRight size={17} /></button>
             </form>
           )}
-          {portal === "customer" && mode !== "recovery" && (
-            <button className="of-text-action" type="button" onClick={() => { setError(""); setMode(registering ? "login" : "register"); }}>{registering ? "Already have an account? Sign in" : "New customer? Create an account"}</button>
+          {mode !== "recovery" && (
+            <button className="of-text-action" type="button" onClick={() => { setError(""); setMode(registering ? "login" : "register"); }}>{registering ? "Already have an account? Sign in" : portal === "company" ? "New to OrderFlow? Create an account" : "New customer? Create an account"}</button>
           )}
-          {portal === "company" && mode === "login" && <p className="of-access__hint">Need workspace access? Contact your administrator.</p>}
+
         </div>
       </section>
     </main>

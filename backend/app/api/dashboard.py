@@ -9,21 +9,20 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.fraud import FraudReview
 from backend.app.models.order import Order
 from backend.app.models.outbox import OutboxEvent
 from backend.app.models.user import User
-from backend.app.security.auth import require_roles
+from backend.app.security.workspaces import business_roles, workspace_db
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard Analytics"])
 
 
 @router.get("/analytics")
 def get_dashboard_analytics(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "fraud_auditor")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin", "fraud_auditor", "operator")),
 ) -> Dict[str, Any]:
     """Compute real-time operational metrics and exception distributions directly from the database."""
     total_orders = db.query(Order).count()

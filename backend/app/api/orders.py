@@ -14,7 +14,6 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from backend.app.config import settings
-from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.customer import Customer
 from backend.app.models.fraud import FraudReview
@@ -26,7 +25,7 @@ from backend.app.observability.metrics import refresh_database_gauges
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
 from backend.app.schemas.order import CustomerOrderSummary, OrderSummaryResponse, ProcessOrderRequest
 from backend.app.schemas.order_state import OrderItemState, OrderState
-from backend.app.security.auth import get_current_user, require_roles
+from backend.app.security.workspaces import business_roles, business_user, workspace_db
 from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
 from backend.app.services.idempotency_service import execute_idempotent
 from backend.app.services.inventory_service import InventoryService
@@ -141,11 +140,13 @@ def _require_async_order_processing() -> None:
 def create_order(
     request: ProcessOrderRequest,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ) -> dict[str, Any]:
     """Accept an order asynchronously (202 Accepted) and dispatch background worker processing."""
     _require_async_order_processing()
+    if db.info.get("workspace_id") and current_user.role == "fraud_auditor":
+        raise HTTPException(403, "Auditors cannot submit workspace orders.")
     if not isinstance(idempotency_key, str) or not idempotency_key.strip():
         raise HTTPException(
             status_code=422,
@@ -221,10 +222,12 @@ def create_order(
     )
     accepted = json.loads(response_body)
     if not replayed:
+        scope = {"workspace_id": db.info["workspace_id"]} if "workspace_id" in db.info else {}
         process_order_async_task.delay(
             order_id=accepted["order_id"],
             simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
             correlation_id=accepted.get("correlation_id"),
+            **scope,
         )
     return accepted
 
@@ -234,10 +237,12 @@ def process_order(
     request: ProcessOrderRequest,
     background_tasks: BackgroundTasks,
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ):
     """Synchronous order execution endpoint requiring `Idempotency-Key`."""
+    if db.info.get("workspace_id") and current_user.role == "fraud_auditor":
+        raise HTTPException(403, "Auditors cannot submit workspace orders.")
     result = _execute_order_submission(
         request=request,
         db=db,
@@ -275,8 +280,8 @@ def get_orders(
     q: Optional[str] = Query(default=None),
     sort_by: Literal["created_at", "total_amount", "status", "fraud_score"] = Query(default="created_at"),
     sort_order: Literal["asc", "desc"] = Query(default="desc"),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ):
     """List orders with pagination, status filtering, search, sorting, and customer-level RBAC."""
     # Support direct Python invocation in unit tests where Query defaults become Query objects
@@ -349,8 +354,8 @@ def get_orders(
 
 @router.get("/queue/held")
 def get_held_orders(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ):
     """Retrieve orders currently held in the escalation review queue with customer and fraud audit data."""
     held_orders = (
@@ -404,8 +409,8 @@ def get_held_orders(
 @router.get("/{order_id}")
 def get_order_details(
     order_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ):
     """Retrieve full order details, items, agent logs, shipment, and event timeline."""
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -536,8 +541,8 @@ def get_order_details(
 @router.get("/runs/logs")
 def get_execution_run_logs(
     limit: int = 50,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ):
     """Retrieve recent order execution run summaries from the database."""
     limit_val = max(1, min(200, limit if isinstance(limit, int) else 50))
@@ -558,8 +563,8 @@ def get_execution_run_logs(
 
 @router.post("/cleanup-expired-reservations")
 def cleanup_expired_reservations(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ):
     """Release expired RESERVED inventory holds and mark incomplete orders FAILED."""
     released = InventoryService.release_expired_reservations(db)
@@ -571,8 +576,8 @@ def override_held_order(
     order_id: str,
     background_tasks: BackgroundTasks,
     auditor_notes: str = "Auditor manual verification passed",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ):
     """Human auditor overrides a held order, re-reserves stock safely, and resumes fulfillment."""
     try:
@@ -597,8 +602,8 @@ def reject_held_order(
     order_id: str,
     background_tasks: BackgroundTasks,
     rejection_reason: str = "Rejected by compliance auditor due to fraudulent pattern",
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ):
     """Human auditor rejects a held order permanently, marks it REJECTED_FRAUD, and releases inventory."""
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -636,8 +641,8 @@ class OrderCancelRequest(BaseModel):
 @router.post("/{order_id}/retry")
 def retry_retrying_order(
     order_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ) -> dict[str, Any]:
     """Re-dispatch a background retry ONLY for orders legally in RETRYING state."""
     _require_async_order_processing()
@@ -661,7 +666,10 @@ def retry_retrying_order(
     db.commit()
 
     correlation_id = get_correlation_id() or f"CORR-{order.id}"
-    process_order_async_task.delay(order_id=order.id, simulated_failed_attempts=0, correlation_id=correlation_id)
+    scope = {"workspace_id": db.info["workspace_id"]} if "workspace_id" in db.info else {}
+    process_order_async_task.delay(
+        order_id=order.id, simulated_failed_attempts=0, correlation_id=correlation_id, **scope
+    )
     return {
         "order_id": order.id,
         "status": order.status,
@@ -673,8 +681,8 @@ def retry_retrying_order(
 def cancel_order(
     order_id: str,
     payload: Optional[OrderCancelRequest] = None,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ) -> dict[str, Any]:
     """Cancel an order via legal state-machine transition and release reservations idempotently."""
     order = db.query(Order).filter(Order.id == order_id).first()
@@ -682,7 +690,7 @@ def cancel_order(
         raise HTTPException(status_code=404, detail="Order not found")
 
     _enforce_customer_order_ownership(current_user, order.customer_id)
-    if isinstance(current_user, User) and current_user.role == "fraud_auditor":
+    if isinstance(current_user, User) and current_user.role in {"fraud_auditor", "operator"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Fraud auditors must use the fraud review reject endpoint for held orders.",

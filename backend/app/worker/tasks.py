@@ -12,9 +12,11 @@ from sqlalchemy.orm import Session
 from backend.app.config import settings
 from backend.app.database import SessionLocal
 from backend.app.models.order import Order
+from backend.app.models.workspace import Workspace
 from backend.app.observability.logging import reset_correlation_id, set_correlation_id
 from backend.app.observability.metrics import record_order_outcome, refresh_database_gauges
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
+from backend.app.security.workspaces import workspace_ids, workspace_session
 from backend.app.services.inventory_service import InventoryService
 from backend.app.services.order_state_machine import OrderStatus, transition_order_status
 from backend.app.services.outbox_service import OutboxService
@@ -114,7 +116,7 @@ def execute_queued_order(
             },
         )
         db.commit()
-        record_order_outcome(OrderStatus.DEAD_LETTER.value)
+        record_order_outcome(OrderStatus.DEAD_LETTER.value, db)
         refresh_database_gauges(db)
         return {
             "order_id": order_id,
@@ -134,45 +136,50 @@ def process_order_async_task(
     order_id: str,
     simulated_failed_attempts: int = 0,
     correlation_id: Optional[str] = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Celery task executing the async fulfillment pipeline with exponential backoff retries."""
     token = set_correlation_id(correlation_id or f"TASK-{order_id}")
-    db = SessionLocal()
     try:
-        return execute_queued_order(
-            db=db,
-            order_id=order_id,
-            simulated_failed_attempts=simulated_failed_attempts,
-        )
-    except TransientProcessingError as exc:
-        retry_row = db.execute(select(Order).where(Order.id == order_id)).scalar_one_or_none()
-        attempt = retry_row.retry_count if retry_row is not None else 1
-        countdown = max(1, int(settings.ORDER_RETRY_BACKOFF_SECONDS)) * (2 ** max(0, attempt - 1))
-        logger.warning(
-            "Requeueing order after transient error",
-            extra={"order_id": order_id, "attempt": attempt, "countdown_seconds": countdown},
-        )
-        raise self.retry(exc=exc, countdown=countdown)
+        with SessionLocal() as identity:
+            if workspace_id is not None and identity.get(Workspace, workspace_id) is None:
+                raise ValueError("Unknown task workspace.")
+            with workspace_session(identity, workspace_id) as db:
+                try:
+                    return execute_queued_order(
+                        db=db, order_id=order_id, simulated_failed_attempts=simulated_failed_attempts
+                    )
+                except TransientProcessingError as exc:
+                    retry_row = db.get(Order, order_id)
+                    attempt = retry_row.retry_count if retry_row is not None else 1
+                    countdown = max(1, int(settings.ORDER_RETRY_BACKOFF_SECONDS)) * (2 ** max(0, attempt - 1))
+                    logger.warning(
+                        "Requeueing order after transient error",
+                        extra={"order_id": order_id, "attempt": attempt, "countdown_seconds": countdown},
+                    )
+                    raise self.retry(exc=exc, countdown=countdown)
     finally:
-        db.close()
         reset_correlation_id(token)
 
 
 @celery_app.task(name="orderflow.relay_outbox")
 def relay_outbox_task() -> dict[str, int]:
     """Periodic Celery task flushing PENDING outbox notifications idempotently."""
-    db = SessionLocal()
-    try:
-        return OutboxService.relay_pending_events(db)
-    finally:
-        db.close()
+    totals: dict[str, int] = {}
+    with SessionLocal() as identity:
+        for workspace_id in workspace_ids(identity):
+            with workspace_session(identity, workspace_id) as db:
+                for key, count in OutboxService.relay_pending_events(db).items():
+                    totals[key] = totals.get(key, 0) + count
+    return totals
 
 
 @celery_app.task(name="orderflow.reap_expired_reservations")
 def reap_expired_reservations_task() -> int:
     """Periodic Celery task releasing expired inventory holds."""
-    db = SessionLocal()
-    try:
-        return InventoryService.release_expired_reservations(db)
-    finally:
-        db.close()
+    total = 0
+    with SessionLocal() as identity:
+        for workspace_id in workspace_ids(identity):
+            with workspace_session(identity, workspace_id) as db:
+                total += InventoryService.release_expired_reservations(db)
+    return total

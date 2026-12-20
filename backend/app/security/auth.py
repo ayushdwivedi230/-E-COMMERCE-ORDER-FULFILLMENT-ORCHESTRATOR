@@ -48,6 +48,7 @@ def create_access_token(
     *,
     session_id: str = "",
     token_type: str = "access",
+    workspace_id: str | None = None,
 ) -> str:
     """Mint a short-lived signed JWT access token."""
     now = datetime.now(timezone.utc)
@@ -66,6 +67,8 @@ def create_access_token(
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
+    if workspace_id is not None:
+        payload["workspace_id"] = workspace_id
     return str(jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM))
 
 

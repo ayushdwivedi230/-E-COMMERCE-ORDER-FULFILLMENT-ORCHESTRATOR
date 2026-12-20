@@ -53,8 +53,10 @@ order_queue_depth_gauge = Gauge(
 )
 
 
-def record_order_outcome(status: str) -> None:
+def record_order_outcome(status: str, db: Session | None = None) -> None:
     """Increment Prometheus counters for a completed/halted order outcome."""
+    if db is not None and db.info.get("workspace_id"):
+        return
     normalized = str(status).upper()
     orders_total.labels(status=normalized).inc()
     if normalized in {"HELD", "HELD_FOR_REVIEW", "REJECTED_FRAUD"}:
@@ -65,6 +67,8 @@ def record_order_outcome(status: str) -> None:
 
 def refresh_database_gauges(db: Session) -> None:
     """Refresh live gauges from database order status counts."""
+    if db.info.get("workspace_id"):
+        return
     rows = db.execute(select(Order.status, func.count(Order.id)).group_by(Order.status)).all()
     counts = {str(status): int(count) for status, count in rows}
     total = sum(counts.values())

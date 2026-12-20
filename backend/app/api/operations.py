@@ -15,7 +15,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.config import settings
-from backend.app.database import get_db
 from backend.app.models.fraud import FraudReview
 from backend.app.models.inventory import InventoryReservation
 from backend.app.models.order import Order, OrderEvent, OrderItem
@@ -24,7 +23,7 @@ from backend.app.models.product import Product
 from backend.app.models.shipment import Shipment
 from backend.app.models.user import User
 from backend.app.observability.metrics import refresh_database_gauges
-from backend.app.security.auth import get_current_user, require_roles
+from backend.app.security.workspaces import business_roles, business_user, workspace_db
 from backend.app.services.order_state_machine import OrderStatus
 from backend.app.services.outbox_service import OutboxService
 from backend.app.services.seed_data import seed_database
@@ -65,8 +64,8 @@ def list_audit_events(
     to_status: Optional[str] = Query(default=None),
     date_from: Optional[str] = Query(default=None),
     date_to: Optional[str] = Query(default=None),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "fraud_auditor")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin", "fraud_auditor")),
 ) -> List[Dict[str, Any]]:
     """Read-only, sanitized audit stream across persisted order_events and outbox entries."""
     limit_val = limit if isinstance(limit, int) else 50
@@ -170,8 +169,8 @@ def list_audit_events(
 
 @router.get("/api/operations/queue")
 def get_operations_queue(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ) -> Dict[str, Any]:
     """Inspect real async worker order queue states, retry backlogs, and transactional outbox entries."""
     queued = db.query(Order).filter(Order.status == OrderStatus.RECEIVED.value).count()
@@ -286,8 +285,8 @@ def get_operations_queue(
 
 @router.post("/api/operations/outbox/relay")
 def trigger_outbox_relay(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ) -> Dict[str, Any]:
     """Manually run one pass of the idempotent outbox relay for pending notifications."""
     relayed = OutboxService.relay_pending_events(db)
@@ -300,8 +299,8 @@ def trigger_outbox_relay(
 
 @router.get("/api/operations/health-summary")
 def get_operations_health_summary(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ) -> Dict[str, Any]:
     """Protected live infrastructure check across FastAPI, PostgreSQL, Redis, Celery, and Outbox Relay."""
     checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -426,8 +425,8 @@ def get_operations_health_summary(
 @router.get("/api/notifications")
 def list_notifications(
     limit: int = Query(default=25, ge=1, le=100),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ) -> List[Dict[str, Any]]:
     """Return real persisted notifications scoped strictly to the caller's role & ownership."""
     limit_val = limit if isinstance(limit, int) else 25
@@ -493,11 +492,11 @@ def list_notifications(
 
 @router.post("/api/demo/load-fixtures")
 def load_demo_fixtures(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ) -> Dict[str, Any]:
     """Load deterministic synthetic demonstration orders across key lifecycle states (explicitly gated)."""
-    if not settings.is_demo_enabled:
+    if db.info.get("workspace_id") or not settings.is_demo_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demo fixture loading is disabled in production mode.",

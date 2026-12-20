@@ -340,12 +340,21 @@ def order_stream_ticket(request: Request, db: Session = Depends(get_db)) -> dict
         raise _invalid_session()
     claims = decode_token(token)
     user = resolve_session_user(db, claims)
+    from backend.app.security.workspaces import WORKSPACE_HEADER, get_workspace_member
+
+    workspace = request.headers.get(WORKSPACE_HEADER)
+    if workspace is not None:
+        get_workspace_member(db, workspace, user.id)
     lifetime = min(60, int(claims["exp"] - utc_now().timestamp()))
     if lifetime <= 0:
         raise _invalid_session()
     return {
         "ticket": create_access_token(
-            user, timedelta(seconds=lifetime), session_id=claims["sid"], token_type="order_stream"
+            user,
+            timedelta(seconds=lifetime),
+            session_id=claims["sid"],
+            token_type="order_stream",
+            workspace_id=workspace,
         )
     }
 
@@ -363,9 +372,11 @@ def get_me(current_user: User = Depends(get_current_user)) -> dict[str, object]:
 
 
 @router.get("/capabilities")
-def get_auth_capabilities() -> dict[str, object]:
+def get_auth_capabilities(request: Request) -> dict[str, object]:
+    from backend.app.security.workspaces import WORKSPACE_HEADER
+
     return {
-        "demo_mode": settings.is_demo_enabled,
+        "demo_mode": settings.is_demo_enabled and WORKSPACE_HEADER not in request.headers,
         "environment": settings.APP_ENV,
         "async_order_processing": settings.ASYNC_ORDER_PROCESSING_ENABLED,
     }

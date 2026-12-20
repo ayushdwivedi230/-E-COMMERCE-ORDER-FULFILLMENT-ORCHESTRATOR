@@ -31,7 +31,8 @@ CHECKS = {
 
 
 def legacy_tables():
-    return [table for table in Base.metadata.sorted_tables if table.name not in SESSION_TABLES]
+    later_tables = SESSION_TABLES | {"workspaces", "workspace_members", "workspace_invitations"}
+    return [table for table in Base.metadata.sorted_tables if table.name not in later_tables]
 
 
 def missing_columns(connection: Connection) -> set[tuple[str, str]]:

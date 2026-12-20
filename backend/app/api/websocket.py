@@ -15,6 +15,7 @@ from backend.app.database import SessionLocal
 from backend.app.models.order import Order, OrderEvent
 from backend.app.security.auth import decode_token, resolve_session_user
 from backend.app.security.middleware import in_memory_rate_limiter
+from backend.app.security.workspaces import get_workspace_member, workspace_principal, workspace_session
 
 router = APIRouter(tags=["WebSocket"])
 logger = logging.getLogger("orderflow.websocket")
@@ -29,12 +30,18 @@ _active: Counter[str] = Counter()
 def _stream_snapshot(claims: dict[str, Any]) -> tuple[str, ...]:
     with SessionLocal() as db:
         user = resolve_session_user(db, claims)
+        workspace_id = claims.get("workspace_id")
+        if workspace_id is not None:
+            if not isinstance(workspace_id, str):
+                raise HTTPException(status_code=403)
+            user = workspace_principal(user, get_workspace_member(db, workspace_id, user.id))
         query = select(OrderEvent.id).order_by(OrderEvent.created_at.desc(), OrderEvent.id.desc()).limit(32)
         if user.role == "customer" and user.customer_id:
             query = query.join(Order, Order.id == OrderEvent.order_id).where(Order.customer_id == user.customer_id)
-        elif user.role not in {"admin", "fraud_auditor"}:
+        elif user.role not in {"admin", "fraud_auditor", "operator"}:
             raise HTTPException(status_code=403)
-        return tuple(db.scalars(query))
+        with workspace_session(db, workspace_id) as operational:
+            return tuple(operational.scalars(query))
 
 
 async def _send(websocket: WebSocket, kind: str, sequence: int) -> None:
