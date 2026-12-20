@@ -10,14 +10,14 @@
 
 ![OrderFlow public landing page with its warehouse illustration and company and customer entry points](docs/screenshots/release-landing.webp)
 
-The catalog is public. Customers can create an account from the customer sign-in screen. Company access is provisioned by an administrator.
+The catalog is public. Customers can create an account from the customer sign-in screen. Company users can create a workspace or join using an invitation from a workspace owner.
 
 ## What you can do
 
 | Workspace | Features |
 | --- | --- |
 | Customer | Browse the catalog, edit cart quantities, submit a checkout, and view your own orders and shipment milestones. |
-| Company | Review fulfillment KPIs, inspect inventory and reservations, triage fraud holds and exceptions, and explore audit events. |
+| Company | Create and switch workspaces, invite teammates, assign roles, review fulfillment KPIs, inspect inventory and reservations, triage fraud holds and exceptions, and explore audit events. |
 | Agent Studio | Select an order and replay persisted execution stages with the recorded timeline and agent details. |
 
 | Company fulfillment overview | Customer order tracking |
@@ -95,6 +95,7 @@ The PostgreSQL-only concurrency test requires a dedicated `TEST_DATABASE_URL`.
 
 ## Documentation
 
+- [Company workspaces and tenant isolation](docs/WORKSPACES.md)
 - [Architecture and design decisions](docs/ARCHITECTURE.md)
 - [API reference](docs/API.md)
 - [Deployment and release guide](docs/DEPLOYMENT.md)

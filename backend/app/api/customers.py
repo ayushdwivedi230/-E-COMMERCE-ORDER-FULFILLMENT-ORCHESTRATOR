@@ -2,25 +2,52 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import Annotated, List
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, StringConstraints
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.customer import Customer
 from backend.app.models.user import User
 from backend.app.schemas.customer import CustomerHistoryStats, CustomerResponse
-from backend.app.security.auth import get_current_user, require_roles
+from backend.app.security.workspaces import business_roles, business_user, workspace_db
 from backend.app.services.customer_memory import CustomerMemoryService
 
 router = APIRouter(prefix="/api/customers", tags=["Customers"])
 
 
+class NewCustomer(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=150)]
+    email: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, to_lower=True, max_length=150, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$"),
+    ]
+    address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=400)] = ""
+
+
+@router.post("", status_code=201)
+def add_customer(
+    payload: NewCustomer,
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
+) -> dict[str, str]:
+    customer = Customer(id=f"CUST-{uuid4().hex.upper()}", **payload.model_dump())
+    db.add(customer)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "This customer email already exists in the workspace.") from exc
+    return {"id": customer.id, "name": customer.name, "email": customer.email}
+
+
 @router.get("", response_model=List[CustomerResponse])
 def get_customers(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_user),
 ):
     """List customer records scoped to the caller's role (customers only see their own account)."""
     query = db.query(Customer)
@@ -51,8 +78,8 @@ def get_customers(
 @router.get("/{customer_id}/memory", response_model=CustomerHistoryStats)
 def get_customer_memory(
     customer_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ):
     """Retrieve prior-order memory, suspicion statistics, and risk tier for auditors and admins."""
     customer = db.query(Customer).filter(Customer.id == customer_id).first()

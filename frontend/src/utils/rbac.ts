@@ -1,4 +1,4 @@
-export type UserRole = "admin" | "fraud_auditor" | "customer";
+export type UserRole = "admin" | "fraud_auditor" | "customer" | "operator";
 
 export type NavPage =
   | "dashboard"
@@ -46,11 +46,11 @@ export const ALL_NAV_PAGES: NavPage[] = [
 ];
 
 export const PAGE_ROLE_ALLOWLIST: Record<NavPage, UserRole[] | "PUBLIC"> = {
-  dashboard: ["admin", "fraud_auditor"],
+  dashboard: ["admin", "fraud_auditor", "operator"],
   "customer-overview": ["customer"],
   analytics: ["admin", "fraud_auditor"],
-  orders: ["admin", "fraud_auditor", "customer"],
-  "create-order": ["admin", "customer"],
+  orders: ["admin", "fraud_auditor", "customer", "operator"],
+  "create-order": ["admin", "customer", "operator"],
   catalog: "PUBLIC",
   cart: ["customer"],
   inventory: ["admin", "fraud_auditor"],
@@ -60,7 +60,7 @@ export const PAGE_ROLE_ALLOWLIST: Record<NavPage, UserRole[] | "PUBLIC"> = {
   exceptions: ["admin", "fraud_auditor"],
   "worker-queue": ["admin"],
   "audit-logs": ["admin", "fraud_auditor"],
-  "order-details": ["admin", "fraud_auditor", "customer"],
+  "order-details": ["admin", "fraud_auditor", "customer", "operator"],
   agents: ["admin", "fraud_auditor"],
   "system-health": ["admin"],
   notifications: ["admin", "fraud_auditor", "customer"],
@@ -78,6 +78,7 @@ export function canAccessPage(role: string | null | undefined, page: NavPage): b
 export function getDefaultPageForRole(role: string | null | undefined): NavPage {
   switch (role) {
     case "admin":
+    case "operator":
       return "dashboard";
     case "fraud_auditor":
       return "fraud-review";

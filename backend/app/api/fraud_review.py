@@ -9,12 +9,11 @@ from pydantic import BaseModel
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.fraud import FraudReview
 from backend.app.models.order import Order, OrderEvent
 from backend.app.models.user import User
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.security.auth import require_roles
+from backend.app.security.workspaces import business_roles, workspace_db
 from backend.app.services.inventory_service import InventoryService
 from backend.app.services.order_state_machine import (
     InvalidOrderTransitionError,
@@ -32,8 +31,8 @@ class AuditorDecisionRequest(BaseModel):
 
 @router.get("/queue")
 def list_held_orders(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ) -> dict[str, Any]:
     """List orders currently held for human fraud review along with fraud audit context."""
     held_statuses = [OrderStatus.HELD.value, OrderStatus.HELD_FOR_REVIEW.value]
@@ -69,8 +68,8 @@ def list_held_orders(
 def approve_held_order(
     order_id: str,
     payload: Optional[AuditorDecisionRequest] = None,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ) -> dict[str, Any]:
     """Approve a fraud-held order, safely re-reserve stock, and resume pricing/dispatch."""
     orchestrator = OrderFulfillmentOrchestrator()
@@ -118,8 +117,8 @@ def approve_held_order(
 def reject_held_order(
     order_id: str,
     payload: Optional[AuditorDecisionRequest] = None,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("fraud_auditor", "admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("fraud_auditor", "admin")),
 ) -> dict[str, Any]:
     """Permanently reject a fraud-held order, release any reservations, and emit outbox event."""
     order = db.execute(select(Order).where(Order.id == order_id)).scalar_one_or_none()

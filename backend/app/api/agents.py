@@ -5,11 +5,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.user import User
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
-from backend.app.security.auth import require_roles
+from backend.app.security.workspaces import business_roles, workspace_db
 
 router = APIRouter(prefix="/api/agents", tags=["Agents"])
 orchestrator = OrderFulfillmentOrchestrator()
@@ -60,8 +59,8 @@ def get_agents_info():
 
 @router.get("/telemetry")
 def get_agents_telemetry(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "fraud_auditor")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin", "fraud_auditor")),
 ):
     """Retrieve operational telemetry and metrics aggregated per agent from actual database logs."""
     agent_names = [

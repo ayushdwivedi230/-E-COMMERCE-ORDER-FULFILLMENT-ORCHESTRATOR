@@ -8,6 +8,7 @@ from backend.app.models.outbox import DeliveredNotification, OutboxEvent
 from backend.app.models.product import Product
 from backend.app.models.shipment import Shipment
 from backend.app.models.user import AccountAction, AuthSession, RefreshCredential, User
+from backend.app.models.workspace import Workspace, WorkspaceInvitation, WorkspaceMember
 
 __all__ = [
     "Customer",
@@ -27,4 +28,7 @@ __all__ = [
     "AuthSession",
     "RefreshCredential",
     "AccountAction",
+    "Workspace",
+    "WorkspaceMember",
+    "WorkspaceInvitation",
 ]

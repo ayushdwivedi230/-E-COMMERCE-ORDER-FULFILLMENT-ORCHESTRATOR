@@ -26,6 +26,7 @@ from backend.app.api.operations import router as operations_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
 from backend.app.api.websocket import router as websocket_router
+from backend.app.api.workspaces import router as workspaces_router
 from backend.app.config import settings
 from backend.app.database import SessionLocal, get_db, init_db
 from backend.app.models.inventory import InventoryReservation
@@ -36,15 +37,15 @@ from backend.app.observability.metrics import (
     refresh_database_gauges,
     render_prometheus_metrics,
 )
-from backend.app.security.auth import require_roles
 from backend.app.security.middleware import (
     CorrelationIdMiddleware,
     RateLimitMiddleware,
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
 )
-from backend.app.services.inventory_service import InventoryService
+from backend.app.security.workspaces import business_roles, workspace_db
 from backend.app.services.seed_data import seed_database
+from backend.app.worker.tasks import reap_expired_reservations_task
 
 configure_json_logging(logging.INFO)
 logger = logging.getLogger("orderflow.api")
@@ -57,15 +58,12 @@ async def _reservation_reaper_loop() -> None:
     interval = max(5, settings.RESERVATION_REAPER_INTERVAL_SECONDS)
     while True:
         await asyncio.sleep(interval)
-        db = SessionLocal()
         try:
-            released = InventoryService.release_expired_reservations(db)
+            released = await asyncio.to_thread(reap_expired_reservations_task.run)
             if released > 0:
                 logger.info("TTL reaper released expired reservations", extra={"released": released})
         except Exception as exc:
             logger.warning("Reservation TTL reaper error", extra={"error": str(exc)})
-        finally:
-            db.close()
 
 
 @asynccontextmanager
@@ -126,6 +124,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(workspaces_router)
 app.include_router(fraud_review_router)
 app.include_router(orders_router)
 app.include_router(products_router)
@@ -215,11 +214,11 @@ def prometheus_metrics(db: Session = Depends(get_db)):
 
 @app.post("/api/seed")
 def reseed_database(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ):
     """Reset / re-seed sample customers, products, and RBAC accounts idempotently (admin + demo mode only)."""
-    if not settings.is_demo_enabled:
+    if db.info.get("workspace_id") or not settings.is_demo_enabled:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Demo database seeding is disabled in production.",

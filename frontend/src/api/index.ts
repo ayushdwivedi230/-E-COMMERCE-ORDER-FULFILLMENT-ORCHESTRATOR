@@ -1,3 +1,4 @@
+import type { CompanyWorkspace, WorkspaceInput, WorkspaceInvitation, WorkspaceMember, WorkspaceRole } from "../types/workspaces";
 import type {
   AgentsTelemetryResponse,
   AnalyticsOverviewResponse,
@@ -36,6 +37,11 @@ const SESSION_STORAGE_KEY = "orderflow_session_meta";
 const SESSION_HEADERS = { "X-OrderFlow-Session": "1" };
 type SessionMetadata = Omit<AuthSession, "access_token">;
 let accessToken: string | null = null;
+let activeWorkspace: string | null = null;
+
+export function setActiveWorkspace(id: string | null): void {
+  activeWorkspace = id;
+}
 let sessionMetadata: SessionMetadata | null = null;
 
 export const SESSION_UPDATED_EVENT = "orderflow:session-updated";
@@ -78,7 +84,10 @@ function notifySessionEvent(name: string): void {
 
 export function setAuthToken(token: string | null): void {
   accessToken = token;
-  if (!token) sessionMetadata = null;
+  if (!token) {
+    sessionMetadata = null;
+    activeWorkspace = null;
+  }
   notifySessionEvent(SESSION_UPDATED_EVENT);
 }
 
@@ -203,6 +212,7 @@ interface RequestOptions {
   auth?: boolean;
   sessionCookie?: boolean;
   acceptDegraded?: boolean;
+  workspaceScoped?: boolean;
   fallbackError?: string;
 }
 
@@ -216,10 +226,12 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     auth = true,
     sessionCookie = false,
     acceptDegraded = false,
+    workspaceScoped = auth,
     fallbackError = "Request failed",
   } = opts;
   if (apiConfiguration.problem) throw new ApiError(apiConfiguration.problem);
 
+  const requestWorkspace = workspaceScoped ? activeWorkspace : null;
   const execOnce = async (): Promise<Response> => {
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort("timeout"), timeoutMs);
@@ -234,7 +246,8 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     }
 
     try {
-      const mergedHeaders = auth ? getAuthHeaders(headers) : headers;
+      const scope: Record<string, string> = requestWorkspace ? { "X-OrderFlow-Workspace": requestWorkspace } : {};
+      const mergedHeaders = auth ? getAuthHeaders({ ...headers, ...scope }) : headers;
       return await fetch(url, {
         method,
         headers: mergedHeaders,
@@ -264,8 +277,11 @@ async function apiRequest(url: string, opts: RequestOptions = {}): Promise<Respo
     const replayable = method === "GET" || method === "HEAD" ||
       Object.keys(headers).some((key) => key.toLowerCase() === "idempotency-key");
     const refreshed = requestToken !== accessToken || await attemptTokenRefresh();
-    if (refreshed && replayable && sessionMetadata?.email === requestEmail) res = await execOnce();
+    if (refreshed && replayable && sessionMetadata?.email === requestEmail &&
+        (!workspaceScoped || requestWorkspace === activeWorkspace)) res = await execOnce();
   }
+
+  if (workspaceScoped && requestWorkspace !== activeWorkspace) throw new DOMException("Workspace switched", "AbortError");
 
   if (!res.ok && !(acceptDegraded && res.status === 503)) {
     throw await parseError(res, fallbackError);
@@ -357,7 +373,8 @@ export async function redeemAccountAction(
 
 export async function fetchAuthCapabilities(): Promise<AuthCapabilities> {
   const res = await apiRequest(`${API_BASE}/auth/capabilities`, {
-    auth: false,
+    auth: activeWorkspace !== null,
+    workspaceScoped: true,
     fallbackError: "Failed to check workspace capabilities",
   });
   return res.json();
@@ -378,7 +395,8 @@ export async function fetchProducts(params?: {
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
 
   const res = await apiRequest(`${API_BASE}/products${suffix}`, {
-    auth: false,
+    auth: activeWorkspace !== null,
+    workspaceScoped: true,
     signal: params?.signal,
     fallbackError: "Failed to load product catalog",
   });
@@ -725,4 +743,43 @@ export async function cleanupExpiredReservations(): Promise<{ released_reservati
     fallbackError: "Failed to release expired reservations",
   });
   return res.json();
+}
+
+
+async function workspaceRequest<T>(path: string, method = "GET", data?: unknown): Promise<T> {
+  const response = await apiRequest(`${API_BASE}/workspaces${path}`, {
+    method,
+    workspaceScoped: false,
+    headers: { "Content-Type": "application/json", ...SESSION_HEADERS },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+export const listCompanyWorkspaces = () => workspaceRequest<CompanyWorkspace[]>("");
+export const createCompanyWorkspace = (data: WorkspaceInput) => workspaceRequest<CompanyWorkspace>("", "POST", data);
+export const joinCompanyWorkspace = (token: string) => workspaceRequest<CompanyWorkspace>("/join", "POST", { token });
+export const updateCompanyWorkspace = (id: string, data: WorkspaceInput) =>
+  workspaceRequest<CompanyWorkspace>(`/${id}`, "PATCH", data);
+export const listCompanyMembers = (id: string) => workspaceRequest<WorkspaceMember[]>(`/${id}/members`);
+export const listCompanyInvitations = (id: string) => workspaceRequest<WorkspaceInvitation[]>(`/${id}/invitations`);
+export const inviteCompanyMember = (id: string, email: string, role: WorkspaceRole) =>
+  workspaceRequest<{ token: string; expires_at: string }>(`/${id}/invitations`, "POST", { email, role });
+export const changeCompanyRole = (id: string, member: string, role: WorkspaceRole) =>
+  workspaceRequest<void>(`/${id}/members/${member}`, "PATCH", { role });
+export const removeCompanyMember = (id: string, member: string) =>
+  workspaceRequest<void>(`/${id}/members/${member}`, "DELETE");
+export const revokeCompanyInvitation = (id: string, invitation: string) =>
+  workspaceRequest<void>(`/${id}/invitations/${invitation}`, "DELETE");
+
+export async function createWorkspaceProduct(data: { sku: string; name: string; price: string; stock_quantity: number }) {
+  await apiRequest(`${API_BASE}/products`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
+}
+
+export async function createWorkspaceCustomer(data: { name: string; email: string; address: string }) {
+  await apiRequest(`${API_BASE}/customers`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
 }

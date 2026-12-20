@@ -6,6 +6,8 @@ import {
   SESSION_UPDATED_EVENT,
   fetchHeldOrders,
   getStoredSession,
+  listCompanyWorkspaces,
+  setActiveWorkspace,
   logoutAccount,
   restoreSession,
 } from "./api";
@@ -23,6 +25,7 @@ import { useOrderWebSocket } from "./hooks/useOrderWebSocket";
 import { AccessPage, PublicLanding, type Portal } from "./pages/PublicEntry";
 import { apiConfiguration } from "./api/config";
 import type { CartItem } from "./pages/CartPage";
+import { workspaceRole, type CompanyWorkspace } from "./types/workspaces";
 import {
   ALL_NAV_PAGES,
   PAGE_META,
@@ -30,6 +33,8 @@ import {
   getDefaultPageForRole,
   type NavPage,
 } from "./utils/rbac";
+
+const WorkspacesPage = lazy(() => import("./pages/WorkspacesPage"));
 
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage").then((m) => ({ default: m.DashboardPage })),
@@ -131,7 +136,21 @@ function readAccountLink(): AccountLink | null {
 function AppContent() {
   const { pushToast } = useToast();
   const qc = useQueryClient();
-  const [session, setSession] = useState(() => getStoredSession());
+  const [identity, setSession] = useState(() => getStoredSession());
+  const [workspace, setWorkspace] = useState<CompanyWorkspace | null>(null);
+  const [inviteToken, setInviteToken] = useState<string | null>(() => {
+    const [page, query] = window.location.hash.split("?");
+    return page === "#/join-workspace" ? new URLSearchParams(query).get("token") : null;
+  });
+  const session = identity && workspace
+    ? { ...identity, role: workspaceRole[workspace.role], customer_id: null }
+    : identity;
+  const companies = useQuery({
+    queryKey: ["company-workspaces", identity?.email],
+    queryFn: listCompanyWorkspaces,
+    enabled: Boolean(identity),
+    staleTime: 20_000,
+  });
 
   const initial = parseRouteFromLocation(session?.role);
   const [currentPage, setCurrentPage] = useState<NavPage>(initial.page);
@@ -139,7 +158,7 @@ function AppContent() {
   const [preselectedItem, setPreselectedItem] = useState<{ sku: string; qty: number } | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [checkoutItems, setCheckoutItems] = useState<CartItem[]>();
-  const [locationHash, setLocationHash] = useState(window.location.hash);
+  const [locationHash, setLocationHash] = useState(() => inviteToken ? "#/workspaces" : window.location.hash);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
@@ -147,14 +166,28 @@ function AppContent() {
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
 
   useEffect(() => {
+    if (inviteToken) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/workspaces`);
+    }
     if (window.location.hash.startsWith("#account-action?")) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
-  }, []);
+  }, [inviteToken]);
 
   useEffect(() => {
     const syncRoute = () => {
-      setLocationHash(window.location.hash);
+      const hash = window.location.hash;
+      const [page, query] = hash.split("?");
+      if (page === "#/join-workspace") {
+        const token = new URLSearchParams(query).get("token");
+        if (token) {
+          setInviteToken(token);
+          window.history.replaceState(null, "", "#/workspaces");
+          setLocationHash("#/workspaces");
+        }
+        return;
+      }
+      setLocationHash(hash);
       const parsed = parseRouteFromLocation(getStoredSession()?.role);
       setCurrentPage(parsed.page);
       if (parsed.orderId) setSelectedOrderId(parsed.orderId);
@@ -173,6 +206,8 @@ function AppContent() {
     const onUpdated = () => {
       const next = getStoredSession();
       if (currentIdentity !== next?.email) {
+        setActiveWorkspace(null);
+        setWorkspace(null);
         qc.clear();
         setCart([]);
         setCheckoutItems(undefined);
@@ -182,6 +217,8 @@ function AppContent() {
     };
     const onExpired = () => {
       setSession(null);
+      setActiveWorkspace(null);
+      setWorkspace(null);
       setAuthModalOpen(true);
       pushToast(
         "error",
@@ -235,7 +272,7 @@ function AppContent() {
     qc.invalidateQueries({ queryKey: queryKeys.notifications }).catch(() => { });
   }, [qc]);
 
-  const { isConnected, reconnecting } = useOrderWebSocket(session?.email, handleWsEvent);
+  const { isConnected, reconnecting } = useOrderWebSocket(session ? `${session.email}:${workspace?.id ?? "personal"}` : undefined, handleWsEvent);
   const stream: StreamStatus = !session ? "Sign-in required" : apiConfiguration.problem ? "Unavailable" :
     isConnected ? "Connected" : reconnecting ? "Reconnecting" : "Connecting";
 
@@ -276,10 +313,54 @@ function AppContent() {
     navigate("create-order");
   };
 
+  function switchWorkspace(next: CompanyWorkspace | null) {
+    if (identity) {
+      const key = `orderflow:workspace:${identity.email}`;
+      if (next) window.sessionStorage.setItem(key, next.id);
+      else window.sessionStorage.removeItem(key);
+    }
+    setActiveWorkspace(next?.id ?? null);
+    setWorkspace(next);
+    qc.clear();
+    setSelectedOrderId(null);
+    setPreselectedItem(null);
+    setCart([]);
+    setCheckoutItems(undefined);
+    setInviteToken(null);
+    navigate(getDefaultPageForRole(next ? workspaceRole[next.role] : identity?.role));
+  }
+
+  const workspaceKey = identity ? `orderflow:workspace:${identity.email}` : null;
+  const rememberedWorkspace = workspaceKey ? window.sessionStorage.getItem(workspaceKey) : null;
+
+  useEffect(() => {
+    if (!companies.data || !workspaceKey || !rememberedWorkspace) return;
+    const current = companies.data.find((item) => item.id === rememberedWorkspace) ?? null;
+    if (current?.id === workspace?.id && current?.role === workspace?.role) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || window.sessionStorage.getItem(workspaceKey) !== rememberedWorkspace) return;
+      if (!current) window.sessionStorage.removeItem(workspaceKey);
+      setActiveWorkspace(current?.id ?? null);
+      setWorkspace(current);
+      qc.clear();
+      setCart([]);
+      setCheckoutItems(undefined);
+      setSelectedOrderId(null);
+      if (!locationHash.startsWith("#/workspaces")) {
+        const role = current ? workspaceRole[current.role] : identity?.role;
+        const page = parseRouteFromLocation(role).page;
+        if (!canAccessPage(role, page)) window.location.hash = `#/${getDefaultPageForRole(role)}`;
+      }
+    });
+    return () => { cancelled = true; };
+  }, [workspace, companies.data, qc, identity?.role, workspaceKey, rememberedWorkspace, locationHash]);
+
   const resetActiveViews = () => { void qc.invalidateQueries(); };
   const authorizedForCurrentPage = canAccessPage(session?.role, currentPage);
   const customer = session?.role === "customer";
-  const portal: Portal | null = locationHash === "#/sign-in/company" ? "company" :
+  const workspaceHub = locationHash === "#/workspaces";
+  const portal: Portal | null = locationHash === "#/sign-in/company" || workspaceHub ? "company" :
     locationHash === "#/sign-in/customer" ? "customer" : null;
   function openPortal(next: Portal) {
     window.location.hash = `#/sign-in/${next}`;
@@ -290,8 +371,35 @@ function AppContent() {
       key={portal}
       portal={portal}
       onPortal={openPortal}
-      onAuthenticated={(next) => navigate(getDefaultPageForRole(next.role))}
+      onAuthenticated={(next) => {
+        if (inviteToken || (portal === "company" && next.role === "customer")) {
+          window.location.hash = "#/workspaces";
+        } else navigate(getDefaultPageForRole(next.role));
+      }}
     />;
+  }
+  if (identity && rememberedWorkspace && !workspace && !workspaceHub && !companies.isError) {
+    return <main className="of-ws"><p role="status">Opening your workspace…</p></main>;
+  }
+  if (identity && (workspaceHub || (rememberedWorkspace && !workspace && companies.isError))) {
+    return <Suspense fallback={<Skeleton className="h-72" />}>
+      <WorkspacesPage
+        key={workspace?.id ?? "personal"}
+        email={identity.email}
+        workspaces={companies.data ?? []}
+        selected={workspace}
+        inviteToken={inviteToken}
+        loading={companies.isLoading}
+        loadError={companies.error?.message}
+        onOpened={switchWorkspace}
+        onSaved={(next) => {
+          setWorkspace(next);
+          void qc.invalidateQueries({ queryKey: ["company-workspaces"] });
+        }}
+        onBack={() => navigate(getDefaultPageForRole(session?.role))}
+        onSignOut={logoutAccount}
+      />
+    </Suspense>;
   }
   if (!session && !authModalOpen && !accountLink && (!locationHash || locationHash === "#/") && !window.location.search) {
     return <PublicLanding onPortal={openPortal} onCatalog={() => navigate("catalog")} />;
@@ -347,9 +455,26 @@ function AppContent() {
           onDataRefresh={resetActiveViews}
         />}
 
+        {identity && <div className="of-ws-switch">
+          <label>Workspace
+            <select value={workspace?.id ?? ""} onChange={(event) => {
+              const id = event.target.value;
+              const next = companies.data?.find((item) => item.id === id);
+              if (next || !id) switchWorkspace(next ?? null);
+            }}>
+              <option value="">{identity.role === "customer" ? "Personal storefront" : "Existing operations"}</option>
+              {workspace && !companies.data?.some((item) => item.id === workspace.id) && (
+                <option value={workspace.id}>{workspace.name}</option>
+              )}
+              {companies.data?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <a className="of-text-action" href="#/workspaces">{workspace ? "Workspace settings" : "Manage workspaces"}</a>
+        </div>}
+
         <main
           className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
-          key={currentPage}
+          key={`${workspace?.id ?? "personal"}:${currentPage}`}
         >
           <div className="max-w-7xl mx-auto">
             {!authorizedForCurrentPage ? (

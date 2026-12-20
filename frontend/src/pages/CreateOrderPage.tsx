@@ -91,7 +91,7 @@ export const CreateOrderPage: React.FC<CreateOrderPageProps> = ({
 }) => {
   const { pushToast } = useToast();
   const qc = useQueryClient();
-  const isStaff = userRole === "admin" || userRole === "fraud_auditor";
+  const isStaff = userRole === "admin" || userRole === "fraud_auditor" || userRole === "operator";
   const isCustomer = userRole === "customer";
 
   const [step, setStep] = useState<number>(initialItems?.length ? 3 : 1);

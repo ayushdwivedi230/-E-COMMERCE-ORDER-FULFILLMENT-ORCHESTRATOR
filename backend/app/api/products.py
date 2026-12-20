@@ -6,13 +6,15 @@ import datetime
 import logging
 from decimal import Decimal
 from typing import Dict, List, Optional, cast
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.inventory import InventoryReservation
 from backend.app.models.order import Order
 from backend.app.models.product import Product
@@ -23,7 +25,7 @@ from backend.app.schemas.product import (
     ProductResponse,
     RestockRequest,
 )
-from backend.app.security.auth import require_roles
+from backend.app.security.workspaces import business_roles, workspace_db
 
 router = APIRouter(prefix="/api/products", tags=["Products"])
 logger = logging.getLogger("orderflow.inventory")
@@ -68,9 +70,40 @@ def _to_product_response(product: Product, reserved_qty: int) -> ProductResponse
     )
 
 
+class NewProduct(BaseModel):
+    sku: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    name: str = Field(min_length=2, max_length=200)
+    price: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    stock_quantity: int = Field(ge=0, le=1_000_000)
+
+
+@router.post("", status_code=201, response_model=ProductResponse)
+def add_product(
+    payload: NewProduct,
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
+):
+    product = Product(
+        id=f"PROD-{uuid4().hex}",
+        sku=payload.sku.upper(),
+        name=payload.name.strip(),
+        price=payload.price,
+        stock_quantity=payload.stock_quantity,
+    )
+    if not product.name or len(product.name) < 2:
+        raise HTTPException(422, "Enter a product name.")
+    db.add(product)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "This SKU already exists in the workspace.") from exc
+    return _to_product_response(product, 0)
+
+
 @router.get("", response_model=List[ProductResponse])
 def get_products(
-    db: Session = Depends(get_db),
+    db: Session = Depends(workspace_db),
     q: Optional[str] = Query(default=None),
     stock_status: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
@@ -97,7 +130,7 @@ def get_products(
 
 
 @router.get("/{sku}", response_model=ProductResponse)
-def get_product_by_sku(sku: str, db: Session = Depends(get_db)):
+def get_product_by_sku(sku: str, db: Session = Depends(workspace_db)):
     """Retrieve single product inventory breakdown by SKU."""
     product = db.query(Product).filter(Product.sku == sku.strip().upper()).first()
     if not product:
@@ -109,8 +142,8 @@ def get_product_by_sku(sku: str, db: Session = Depends(get_db)):
 @router.get("/{sku}/reservations", response_model=ProductReservationsResponse)
 def get_product_reservations(
     sku: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "fraud_auditor")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin", "fraud_auditor")),
 ):
     """Inspect active and historical stock reservations and linked orders for a SKU."""
     normalized_sku = sku.strip().upper()
@@ -151,8 +184,8 @@ def get_product_reservations(
 def restock_product(
     sku: str,
     payload: RestockRequest,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
 ):
     """Authorized atomic inventory replenishment for administrators with mandatory reason."""
     normalized_sku = sku.strip().upper()

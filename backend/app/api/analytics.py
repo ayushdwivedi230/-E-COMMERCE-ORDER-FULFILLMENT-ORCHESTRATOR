@@ -10,13 +10,12 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
 from backend.app.models.agent_log import AgentLog
 from backend.app.models.fraud import FraudReview
 from backend.app.models.inventory import InventoryReservation
 from backend.app.models.order import Order, OrderEvent, OrderItem
 from backend.app.models.user import User
-from backend.app.security.auth import require_roles
+from backend.app.security.workspaces import business_roles, workspace_db
 
 router = APIRouter(prefix="/api/analytics", tags=["Analytics"])
 
@@ -24,8 +23,8 @@ router = APIRouter(prefix="/api/analytics", tags=["Analytics"])
 @router.get("/overview")
 def get_analytics_overview(
     days: int = Query(default=30, ge=1, le=365),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "fraud_auditor")),
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin", "fraud_auditor", "operator")),
 ) -> Dict[str, Any]:
     """Return real persisted metrics across order trends, stage latency, inventory locks, and top products."""
     days_val = days if isinstance(days, int) else 30

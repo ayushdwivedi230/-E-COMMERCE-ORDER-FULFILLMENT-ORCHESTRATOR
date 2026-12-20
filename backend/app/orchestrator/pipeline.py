@@ -142,7 +142,7 @@ class OrderFulfillmentOrchestrator:
                     )
                     self._persist_agent_logs(order_state, db)
                     db.commit()
-                record_order_outcome("FAILED_VALIDATION")
+                record_order_outcome("FAILED_VALIDATION", db)
                 logger.info(
                     "Order failed validation",
                     extra={"order_id": order_state.order_id, "reason": order_state.hold_reason},
@@ -176,7 +176,7 @@ class OrderFulfillmentOrchestrator:
                 self._enqueue_notification_outbox(db, db_order, order_state, "notification.out_of_stock")
                 self._persist_agent_logs(order_state, db)
                 db.commit()
-                record_order_outcome(db_order.status)
+                record_order_outcome(db_order.status, db)
                 refresh_database_gauges(db)
                 logger.info(
                     "Order halted on inventory shortage",
@@ -217,7 +217,7 @@ class OrderFulfillmentOrchestrator:
                 self._enqueue_notification_outbox(db, db_order, order_state, "notification.fraud_held")
                 self._persist_agent_logs(order_state, db)
                 db.commit()
-                record_order_outcome(db_order.status)
+                record_order_outcome(db_order.status, db)
                 refresh_database_gauges(db)
                 logger.warning(
                     "Order placed on fraud hold",
@@ -253,7 +253,7 @@ class OrderFulfillmentOrchestrator:
                 self._enqueue_notification_outbox(db, db_order, order_state, "notification.pricing_failed")
                 self._persist_agent_logs(order_state, db)
                 db.commit()
-                record_order_outcome(db_order.status)
+                record_order_outcome(db_order.status, db)
                 return order_state
 
             transition_order_status(
@@ -281,7 +281,7 @@ class OrderFulfillmentOrchestrator:
                 self._enqueue_notification_outbox(db, db_order, order_state, "notification.dispatch_failed")
                 self._persist_agent_logs(order_state, db)
                 db.commit()
-                record_order_outcome(db_order.status)
+                record_order_outcome(db_order.status, db)
                 return order_state
 
             # STAGE 6: Notification Agent
@@ -290,7 +290,7 @@ class OrderFulfillmentOrchestrator:
             self._observe_agent("NotificationAgent", "SUCCESS", t_notif)
 
             self._finalize_dispatched_order(order_state, db, db_order)
-            record_order_outcome(OrderStatus.DISPATCHED.value)
+            record_order_outcome(OrderStatus.DISPATCHED.value, db)
             refresh_database_gauges(db)
             logger.info(
                 "Order pipeline completed successfully",
@@ -354,7 +354,7 @@ class OrderFulfillmentOrchestrator:
                 self.notification_agent.process_notification(order_state)
             except Exception:
                 pass
-            record_order_outcome(OrderStatus.FAILED.value)
+            record_order_outcome(OrderStatus.FAILED.value, db)
             logger.exception(
                 "Order pipeline failed with system exception",
                 extra={"order_id": order_state.order_id, "error_type": type(exc).__name__},
@@ -446,7 +446,7 @@ class OrderFulfillmentOrchestrator:
 
         self.notification_agent.process_notification(order_state)
         self._finalize_dispatched_order(order_state, db, db_order)
-        record_order_outcome(OrderStatus.DISPATCHED.value)
+        record_order_outcome(OrderStatus.DISPATCHED.value, db)
         refresh_database_gauges(db)
         return order_state
 
