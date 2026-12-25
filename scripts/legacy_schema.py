@@ -31,7 +31,13 @@ CHECKS = {
 
 
 def legacy_tables():
-    later_tables = SESSION_TABLES | {"workspaces", "workspace_members", "workspace_invitations"}
+    later_tables = SESSION_TABLES | {
+        "workspaces",
+        "workspace_members",
+        "workspace_invitations",
+        "storefront_profiles",
+        "storefront_purchases",
+    }
     return [table for table in Base.metadata.sorted_tables if table.name not in later_tables]
 
 
@@ -42,7 +48,11 @@ def missing_columns(connection: Connection) -> set[tuple[str, str]]:
     for table in legacy_tables():
         if table.name in current:
             existing = {item["name"] for item in schema.get_columns(table.name)}
-            missing.update((table.name, name) for name in table.columns.keys() if name not in existing)
+            missing.update(
+                (table.name, name)
+                for name in table.columns.keys()
+                if name not in existing and (table.name, name) != ("products", "storefront_visible")
+            )
     return missing
 
 

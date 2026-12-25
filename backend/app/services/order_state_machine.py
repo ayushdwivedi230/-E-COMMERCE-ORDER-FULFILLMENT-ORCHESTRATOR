@@ -189,9 +189,19 @@ def transition_order_status(
     to_status: str | OrderStatus,
     actor: str,
     reason: Optional[str] = None,
+    *,
+    merchant_cod_dispatch: bool = False,
 ) -> OrderEvent:
     """Validate an order transition, update Order.status, and persist an OrderEvent row."""
-    current, target = validate_transition(order.status, to_status)
+    if (
+        merchant_cod_dispatch
+        and order.payment_method == "CASH_ON_DELIVERY"
+        and order.status == OrderStatus.RESERVED
+        and to_status == OrderStatus.DISPATCHED
+    ):
+        current, target = OrderStatus.RESERVED, OrderStatus.DISPATCHED
+    else:
+        current, target = validate_transition(order.status, to_status)
     order.status = target.value
     event = OrderEvent(
         id=f"EVT-{uuid.uuid4().hex[:10].upper()}",

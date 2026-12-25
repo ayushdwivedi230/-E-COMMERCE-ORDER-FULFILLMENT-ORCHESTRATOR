@@ -6,6 +6,7 @@ import {
   inviteCompanyMember, joinCompanyWorkspace, listCompanyInvitations, listCompanyMembers,
   removeCompanyMember, revokeCompanyInvitation, updateCompanyWorkspace,
 } from "../api";
+import { StorefrontSettings } from "./StorefrontSettings";
 import { OrderFlowLogo } from "../components/layout/OrderFlowLogo";
 import type { CompanyWorkspace, WorkspaceInput, WorkspaceRole } from "../types/workspaces";
 
@@ -234,5 +235,6 @@ export default function WorkspacesPage({
         </form>
       </Panel>
     </div>}
+  {selected && (selected.role === "owner" || selected.role === "admin") && <StorefrontSettings workspace={selected} />}
   </main>;
 }

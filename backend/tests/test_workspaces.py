@@ -211,3 +211,193 @@ def test_expired_and_revoked_invitations_do_not_grant_membership(client_factory,
     db_session.commit()
     assert recipient.post("/api/workspaces/join", json={"token": expired_token}).status_code == 400
     assert recipient.get("/api/workspaces").json() == []
+
+
+def publish_store(client, workspace, *, published=True):
+    result = client.put(
+        f"/api/storefronts/manage/workspaces/{workspace}",
+        json={
+            "published": published,
+            "description": "Business storefront",
+            "business_address": "100 Main Street, Portland",
+            "timezone": "UTC",
+            "accent": "#286253",
+            "shipping_fee": "4.00",
+            "tax_percent": "5.00",
+            "country": "US",
+        },
+    )
+    assert result.status_code == 200, result.text
+
+
+def add_listed_product(client, workspace, name, stock=3):
+    result = client.post(
+        "/api/products",
+        headers=scope(workspace),
+        json={
+            "sku": "SAME-SKU",
+            "name": name,
+            "price": "20.00",
+            "stock_quantity": stock,
+        },
+    )
+    assert result.status_code == 201, result.text
+    result = client.patch("/api/storefronts/manage/products/SAME-SKU", headers=scope(workspace), json={"visible": True})
+    assert result.status_code == 200, result.text
+
+
+def checkout_payload(**changes):
+    return {
+        "items": [{"sku": "SAME-SKU", "quantity": 1}],
+        "expected_total": "25.00",
+        "street": "32 Example Street",
+        "city": "Portland",
+        "state": "OR",
+        "postal_code": "97201",
+        "country": "US",
+        **changes,
+    }
+
+
+def test_storefront_publication_checkout_and_ownership(client_factory):
+    owner = client_factory("merchant-one@storefront.test")
+    other = client_factory("merchant-two@storefront.test")
+    buyer = client_factory("buyer@storefront.test")
+    outsider = client_factory("outsider@storefront.test")
+    a, b = create(owner, "merchant-one"), create(other, "merchant-two")
+    root = "/api/storefronts/merchant-one"
+    publish_store(owner, a, published=False)
+    publish_store(other, b)
+    add_listed_product(owner, a, "Merchant one product")
+    add_listed_product(other, b, "Merchant two product")
+
+    assert buyer.get(root).status_code == 404
+    assert buyer.get(f"{root}/orders").status_code == 404
+    assert outsider.get(f"/api/storefronts/manage/workspaces/{a}").status_code == 404
+    publish_store(owner, a)
+    assert (
+        owner.post(
+            "/api/products",
+            headers=scope(a),
+            json={
+                "sku": "PRIVATE",
+                "name": "Internal product",
+                "price": "1.00",
+                "stock_quantity": 1,
+            },
+        ).status_code
+        == 201
+    )
+    catalog = buyer.get(root, headers=scope(b))
+    assert catalog.status_code == 200, catalog.text
+    assert [item["name"] for item in catalog.json()["products"]] == ["Merchant one product"]
+    assert "stock_quantity" not in catalog.text
+    assert "business_address" not in catalog.text
+    assert [item["name"] for item in buyer.get("/api/storefronts/merchant-two").json()["products"]] == [
+        "Merchant two product"
+    ]
+
+    key = uuid4().hex
+    assert (
+        buyer.post(
+            f"{root}/checkout",
+            headers={"Idempotency-Key": key},
+            json=checkout_payload(
+                expected_total="1.00",
+            ),
+        ).status_code
+        == 409
+    )
+    assert (
+        buyer.post(
+            f"{root}/checkout",
+            headers={"Idempotency-Key": key},
+            json=checkout_payload(
+                payment_status="AUTHORIZED",
+            ),
+        ).status_code
+        == 422
+    )
+    order = buyer.post(f"{root}/checkout", headers={**scope(b), "Idempotency-Key": key}, json=checkout_payload())
+    assert order.status_code == 201, order.text
+    reference = order.json()["order_id"]
+    assert order.json()["total"] == "25.00"
+    assert order.json()["status"] == "RESERVED"
+    replay = buyer.post(f"{root}/checkout", headers={"Idempotency-Key": key}, json=checkout_payload())
+    assert replay.json()["order_id"] == reference
+    assert (
+        buyer.post(
+            f"{root}/checkout",
+            headers={"Idempotency-Key": key},
+            json=checkout_payload(
+                street="Changed address",
+            ),
+        ).status_code
+        == 409
+    )
+    assert owner.get("/api/products/SAME-SKU", headers=scope(a)).json()["stock_quantity"] == 2
+    assert other.get("/api/products/SAME-SKU", headers=scope(b)).json()["stock_quantity"] == 3
+    assert outsider.get(f"{root}/orders").json() == []
+    assert buyer.get(f"{root}/orders").json()[0]["order_id"] == reference
+
+    dispatch = f"/api/storefronts/manage/checkout/orders/{reference}/dispatch"
+    shipment = {"carrier": "Merchant Courier", "tracking_reference": "ACTUAL-0001"}
+    assert other.post(dispatch, headers=scope(b), json=shipment).status_code == 404
+    assert buyer.post(dispatch, headers=scope(a), json=shipment).status_code == 404
+    first = owner.post(dispatch, headers=scope(a), json=shipment)
+    assert first.status_code == 200, first.text
+    assert first.json()["tracking_reference"] == "ACTUAL-0001"
+    assert owner.post(dispatch, headers=scope(a), json=shipment).status_code == 200
+    assert owner.post(dispatch, headers=scope(a), json={**shipment, "tracking_reference": "DUP"}).status_code == 409
+    stock = owner.get("/api/products/SAME-SKU", headers=scope(a)).json()
+    assert stock["stock_quantity"] == 2 and stock["reserved_quantity"] == 0
+    publish_store(owner, a, published=False)
+    assert buyer.get(root).status_code == 404
+    assert outsider.get(f"{root}/orders").status_code == 404
+    assert buyer.get(f"{root}/orders").json()[0]["status"] == "DISPATCHED"
+    replay = buyer.post(f"{root}/checkout", headers={"Idempotency-Key": key}, json=checkout_payload())
+    assert replay.status_code == 201 and replay.json()["order_id"] == reference
+    new_attempt = buyer.post(f"{root}/checkout", headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload())
+    assert new_attempt.status_code == 404
+
+
+def test_storefront_concurrent_checkouts_cannot_oversell(client_factory):
+    from concurrent.futures import ThreadPoolExecutor
+
+    owner = client_factory("race@storefront.test")
+    users = [client_factory(f"buyer-{i}@storefront.test") for i in range(2)]
+    workspace = create(owner, "limited-store")
+    publish_store(owner, workspace)
+    add_listed_product(owner, workspace, "Limited product", stock=1)
+
+    def submit(client):
+        return client.post(
+            "/api/storefronts/limited-store/checkout", headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload()
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(submit, users))
+    assert sorted(result.status_code for result in replies) == [201, 409]
+    assert owner.get("/api/products/SAME-SKU", headers=scope(workspace)).json()["stock_quantity"] == 0
+    assert len(owner.get("/api/storefronts/manage/checkout/orders", headers=scope(workspace)).json()) == 1
+
+
+def test_production_rejects_prepaid_client_authorization(client_factory, monkeypatch):
+    account = client_factory("forged-payment@storefront.test")
+    workspace = create(account, "guarded-checkout")
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    payload = {
+        "customer_id": "CUST-SPOOFED",
+        "items": [{"sku": "SAME-SKU", "quantity": 1}],
+        "shipping_address": {"street": "12 Main Street", "city": "Portland", "state": "OR", "postal_code": "97201"},
+        "payment_information": {
+            "payment_method": "CREDIT_CARD",
+            "payment_status": "AUTHORIZED",
+            "transaction_token": "fake",
+        },
+    }
+    for route in ("/api/orders/process", "/api/orders"):
+        response = account.post(route, headers={**scope(workspace), "Idempotency-Key": uuid4().hex}, json=payload)
+        assert response.status_code == 422, response.text
+        assert "verified payment provider" in response.json()["detail"]
+    assert account.get("/api/orders", headers=scope(workspace)).json() == []

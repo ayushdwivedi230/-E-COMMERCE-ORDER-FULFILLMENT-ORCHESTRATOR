@@ -39,6 +39,15 @@ alembic upgrade head
 
 Keep the production frontend and API on compatible commits. The new browser relies on the rotating-cookie and WebSocket-ticket protocol. After the authorized deployment, verify `/health`, `/ready`, an authorized staff call to `/api/dashboard/analytics`, an unauthorized call returning 401, and the browser’s order stream. Existing browser sessions may require sign-in after release.
 
+## Merchant storefront release
+
+1. Rehearse revision `0008_storefront` against a restored database with an existing workspace. Check that its products and order history are intact and that the products default to hidden.
+2. Back up the production database. Pause workspace creation until the backend rollout is complete so all new workspaces receive the current schema. If the deployment has no separate read-only window, schedule a short maintenance window.
+3. Apply `python -m alembic upgrade head` against the PostgreSQL database, deploy the backend, then deploy the frontend. Confirm readiness and an existing workspace before enabling storefronts.
+4. Smoke-test an authorized merchant and a separate buyer. Verify product visibility, tenant boundaries, cart totals, and buyer order history before publishing a live store.
+
+Existing workspaces stay unpublished after the upgrade. If rollout needs to be rolled back after purchases exist, unpublish the storefronts and retain the additive schema. Revision `0008_storefront` blocks schema downgrade once purchase rows exist. Use the backup recovery procedure only when appropriate for the incident and account for writes after the backup.
+
 ## CI release reference
 
 The separate CD workflow publishes to GitHub Container Registry (`ghcr.io`) and can trigger a Render deploy when dispatched manually. Tag pushes (`v*`) create versioned GitHub Releases automatically via `.github/workflows/release.yml`.

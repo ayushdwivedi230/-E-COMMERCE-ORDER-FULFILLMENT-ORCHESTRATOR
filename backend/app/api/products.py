@@ -63,6 +63,7 @@ def _to_product_response(product: Product, reserved_qty: int) -> ProductResponse
         substitute_sku=product.substitute_sku,
         category=product.category,
         is_active=bool(product.is_active),
+        storefront_visible=product.storefront_visible,
         reserved_quantity=reserved_qty,
         on_hand_quantity=available + reserved_qty,
         low_stock_threshold=LOW_STOCK_THRESHOLD,

@@ -23,6 +23,7 @@ class ProductCreate(ProductBase):
 class ProductResponse(ProductBase):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    storefront_visible: bool = False
     reserved_quantity: int = 0
     on_hand_quantity: int = 0
     low_stock_threshold: int = 10

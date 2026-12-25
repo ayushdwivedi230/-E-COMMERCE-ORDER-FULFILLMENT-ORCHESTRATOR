@@ -143,6 +143,7 @@ export interface Product {
   description?: string;
   price: number;
   stock_quantity: number;
+  storefront_visible?: boolean;
   reserved_quantity?: number;
   on_hand_quantity?: number;
   low_stock_threshold?: number;

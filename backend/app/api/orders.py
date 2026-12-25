@@ -25,6 +25,7 @@ from backend.app.observability.metrics import refresh_database_gauges
 from backend.app.orchestrator.pipeline import OrderFulfillmentOrchestrator
 from backend.app.schemas.order import CustomerOrderSummary, OrderSummaryResponse, ProcessOrderRequest
 from backend.app.schemas.order_state import OrderItemState, OrderState
+from backend.app.security.payments import require_supported_payment
 from backend.app.security.workspaces import business_roles, business_user, workspace_db
 from backend.app.services.catalog_service import quantize_currency, resolve_product_by_sku
 from backend.app.services.idempotency_service import execute_idempotent
@@ -65,6 +66,7 @@ def _execute_order_submission(
             detail="Idempotency-Key header is required and cannot be blank.",
         )
 
+    require_supported_payment(request.payment_information)
     _enforce_customer_order_ownership(current_user, request.customer_id)
     normalized_key = idempotency_key.strip()
     payload = request.model_dump(mode="json")
@@ -153,6 +155,7 @@ def create_order(
             detail="Idempotency-Key header is required and cannot be blank.",
         )
 
+    require_supported_payment(request.payment_information)
     _enforce_customer_order_ownership(current_user, request.customer_id)
     normalized_key = idempotency_key.strip()
     payload = request.model_dump(mode="json")
@@ -685,7 +688,7 @@ def cancel_order(
     current_user: User = Depends(business_user),
 ) -> dict[str, Any]:
     """Cancel an order via legal state-machine transition and release reservations idempotently."""
-    order = db.query(Order).filter(Order.id == order_id).first()
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 

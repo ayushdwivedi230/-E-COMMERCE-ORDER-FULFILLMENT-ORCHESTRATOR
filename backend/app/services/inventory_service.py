@@ -107,6 +107,8 @@ class InventoryService:
         order_id: str,
         items: List[OrderItemState],
         reservation_timeout_minutes: Optional[int] = None,
+        *,
+        commit: bool = True,
     ) -> Tuple[bool, List[SubstituteRecommendation], List[BackorderProposal], str]:
         """
         Atomically verify and reserve stock for all items in `order_id` (all-or-nothing).
@@ -204,7 +206,8 @@ class InventoryService:
 
                 db.flush()
 
-            db.commit()
+            if commit:
+                db.commit()
             return True, [], [], f"All {len(merged_items)} item(s) verified and atomically reserved."
 
         except _InsufficientStockRaceError:
@@ -280,7 +283,7 @@ class InventoryService:
         return released_count
 
     @staticmethod
-    def commit_reservations(db: Session, order_id: str) -> int:
+    def commit_reservations(db: Session, order_id: str, *, commit: bool = True) -> int:
         """
         Atomically commit active RESERVED holds for `order_id` to COMMITTED on dispatch.
         Raises ReservationConflictError if reservations were already released/expired.
@@ -313,7 +316,8 @@ class InventoryService:
             committed_count = int(upd.rowcount or 0)
             db.flush()
 
-        db.commit()
+        if commit:
+            db.commit()
         return committed_count
 
     @staticmethod

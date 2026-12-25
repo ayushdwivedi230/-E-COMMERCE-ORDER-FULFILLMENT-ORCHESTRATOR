@@ -96,6 +96,8 @@ The PostgreSQL-only concurrency test requires a dedicated `TEST_DATABASE_URL`.
 ## Documentation
 
 - [Company workspaces and tenant isolation](docs/WORKSPACES.md)
+- [Merchant storefront handbook](docs/STOREFRONT.md)
+- [Commercial readiness audit and roadmap](docs/COMMERCIAL_ROADMAP.md)
 - [Architecture and design decisions](docs/ARCHITECTURE.md)
 - [API reference](docs/API.md)
 - [Deployment and release guide](docs/DEPLOYMENT.md)
