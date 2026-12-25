@@ -69,6 +69,10 @@ All routes use the `/api/storefronts` prefix. Browser writes require the usual s
 
 Checkout returns `409` if the quote has changed, stock is insufficient, or the same checkout key is used for a different request. Eligibility and totals are evaluated against current merchant data. A price or availability change requires a new checkout attempt.
 
+### Workspace product management
+
+Workspace owners and admins can use `PUT /api/products/{sku}` with `name`, `price`, `description`, `category`, and `is_active`. The SKU and stock remain tied to the original product. Setting `is_active` to `false` archives and unlists the product. `POST /api/products/{sku}/duplicate` takes a new `sku` and returns an unlisted product with zero stock. A duplicate SKU returns `409`. These actions require an active workspace and the browser session headers.
+
 ## Detailed Operations
 
 ### `GET /api/agents/info`

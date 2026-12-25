@@ -5,16 +5,17 @@ from __future__ import annotations
 import datetime
 import logging
 from decimal import Decimal
-from typing import Dict, List, Optional, cast
+from typing import Annotated, Dict, List, Optional, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend.app.api.auth import browser_request
 from backend.app.models.inventory import InventoryReservation
 from backend.app.models.order import Order
 from backend.app.models.product import Product
@@ -71,11 +72,39 @@ def _to_product_response(product: Product, reserved_qty: int) -> ProductResponse
     )
 
 
-class NewProduct(BaseModel):
-    sku: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-    name: str = Field(min_length=2, max_length=200)
+ProductSku = Annotated[str, StringConstraints(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+
+
+class ProductDetails(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
     price: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
+    category: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
+
+
+class NewProduct(ProductDetails):
+    sku: ProductSku
     stock_quantity: int = Field(ge=0, le=1_000_000)
+
+
+class EditProduct(ProductDetails):
+    model_config = ConfigDict(extra="forbid")
+    is_active: bool
+
+
+class DuplicateProduct(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sku: ProductSku
+
+
+def save_new_product(db: Session, product: Product) -> ProductResponse:
+    db.add(product)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "This SKU already exists in the workspace.") from exc
+    return _to_product_response(product, 0)
 
 
 @router.post("", status_code=201, response_model=ProductResponse)
@@ -87,19 +116,66 @@ def add_product(
     product = Product(
         id=f"PROD-{uuid4().hex}",
         sku=payload.sku.upper(),
-        name=payload.name.strip(),
+        name=payload.name,
         price=payload.price,
+        description=payload.description or None,
+        category=payload.category or None,
         stock_quantity=payload.stock_quantity,
     )
-    if not product.name or len(product.name) < 2:
-        raise HTTPException(422, "Enter a product name.")
-    db.add(product)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "This SKU already exists in the workspace.") from exc
-    return _to_product_response(product, 0)
+    return save_new_product(db, product)
+
+
+def managed_product(db: Session, sku: str) -> Product:
+    if "workspace_id" not in db.info:
+        raise HTTPException(404, "Select a company workspace.")
+    product = db.query(Product).filter(Product.sku == sku.strip().upper()).with_for_update().first()
+    if product is None:
+        raise HTTPException(404, "Product not found.")
+    return product
+
+
+@router.put("/{sku}", response_model=ProductResponse, dependencies=[Depends(browser_request)])
+def edit_product(
+    sku: str,
+    payload: EditProduct,
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
+) -> ProductResponse:
+    product = managed_product(db, sku)
+    product.name = payload.name
+    product.price = payload.price
+    product.description = payload.description or None
+    product.category = payload.category or None
+    product.is_active = payload.is_active
+    if not product.is_active:
+        product.storefront_visible = False
+    db.commit()
+    return _to_product_response(product, _reserved_by_sku(db).get(product.sku, 0))
+
+
+@router.post(
+    "/{sku}/duplicate", status_code=201, response_model=ProductResponse, dependencies=[Depends(browser_request)]
+)
+def duplicate_product(
+    sku: str,
+    payload: DuplicateProduct,
+    db: Session = Depends(workspace_db),
+    current_user: User = Depends(business_roles("admin")),
+) -> ProductResponse:
+    source = managed_product(db, sku)
+    return save_new_product(
+        db,
+        Product(
+            id=f"PROD-{uuid4().hex}",
+            sku=payload.sku.upper(),
+            name=source.name,
+            description=source.description,
+            category=source.category,
+            price=source.price,
+            stock_quantity=0,
+            storefront_visible=False,
+        ),
+    )
 
 
 @router.get("", response_model=List[ProductResponse])

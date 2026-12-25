@@ -773,10 +773,20 @@ export const removeCompanyMember = (id: string, member: string) =>
 export const revokeCompanyInvitation = (id: string, invitation: string) =>
   workspaceRequest<void>(`/${id}/invitations/${invitation}`, "DELETE");
 
-export async function createWorkspaceProduct(data: { sku: string; name: string; price: string; stock_quantity: number }) {
+type ProductDetails = { name: string; price: string; description: string; category: string };
+
+export async function createWorkspaceProduct(data: ProductDetails & { sku: string; stock_quantity: number }) {
   await apiRequest(`${API_BASE}/products`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
+}
+
+export async function editWorkspaceProduct(sku: string, data: ProductDetails & { is_active: boolean }) {
+  await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}`, storefrontWrite("PUT", data, true));
+}
+
+export async function duplicateWorkspaceProduct(sku: string, newSku: string) {
+  await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}/duplicate`, storefrontWrite("POST", { sku: newSku }, true));
 }
 
 export async function createWorkspaceCustomer(data: { name: string; email: string; address: string }) {

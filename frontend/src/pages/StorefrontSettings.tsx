@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { ExternalLink } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  dispatchMerchantOrder, fetchMerchantOrders, fetchProducts, fetchStorefrontProfile,
+  dispatchMerchantOrder, duplicateWorkspaceProduct, editWorkspaceProduct, fetchMerchantOrders, fetchProducts, fetchStorefrontProfile,
   saveStorefrontProfile, updateStorefrontVisibility,
 } from "../api";
 import type { StorefrontProfile } from "../types/storefront";
@@ -13,6 +13,7 @@ export function StorefrontSettings({ workspace }: { workspace: CompanyWorkspace 
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [editingSku, setEditingSku] = useState<string>();
   const owner = workspace.role === "owner";
   const profileKey = ["storefront-profile", workspace.id];
   const productsKey = ["storefront-managed-products", workspace.id];
@@ -21,6 +22,7 @@ export function StorefrontSettings({ workspace }: { workspace: CompanyWorkspace 
   const products = useQuery({ queryKey: productsKey, queryFn: ({ signal }) => fetchProducts({ signal }) });
   const orders = useQuery({ queryKey: ordersKey, queryFn: ({ signal }) => fetchMerchantOrders(signal) });
   const values = profile.data;
+  const editing = products.data?.find((product) => product.sku === editingSku);
 
   async function run(action: () => Promise<void>, success: string) {
     setError("");
@@ -77,14 +79,17 @@ export function StorefrontSettings({ workspace }: { workspace: CompanyWorkspace 
     </section>}
 
     <section className="of-ws-panel">
-      <h2>Product visibility</h2>
+      <h2>Manage products</h2>
       {products.isPending && <p role="status">Loading products…</p>}
       {products.error && <p role="alert">{products.error.message}</p>}
       {products.data?.length === 0 && <p>Add products before publishing your catalog.</p>}
       <ul className="of-ws-list">{products.data?.map((product) => <li key={product.id}>
-        <div><strong>{product.name}</strong><small>{product.sku}</small></div>
-        <label className="of-shop-publish">
-          <input type="checkbox" aria-label={`List ${product.name}`} checked={Boolean(product.storefront_visible)} disabled={pending}
+        <div><strong>{product.name}</strong><small>{product.sku}{product.is_active ? "" : " · Archived"}</small></div>
+        <div className="of-ws-actions">
+          <button className="of-text-action" type="button" onClick={() => setEditingSku(product.sku)} disabled={pending}
+            aria-label={`Edit ${product.sku}`}>Edit</button>
+          <label className="of-shop-publish">
+          <input type="checkbox" aria-label={`List ${product.name}`} checked={Boolean(product.storefront_visible)} disabled={pending || !product.is_active}
             onChange={(event) => {
               const visible = event.target.checked;
               void run(async () => {
@@ -94,8 +99,50 @@ export function StorefrontSettings({ workspace }: { workspace: CompanyWorkspace 
               }, "Product visibility updated.");
             }} />
           Listed
-        </label>
+          </label>
+        </div>
       </li>)}</ul>
+      {editing && <div key={editing.sku}>
+        <h3>Edit {editing.sku}</h3>
+        <form className="of-form" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          void run(async () => {
+            await editWorkspaceProduct(editing.sku, {
+              name: String(fields.get("name")), price: String(fields.get("price")),
+              description: String(fields.get("description")), category: String(fields.get("category")),
+              is_active: fields.get("state") === "active",
+            });
+            await qc.invalidateQueries();
+            setEditingSku(undefined);
+          }, "Product updated.");
+        }}>
+          <label>Product name<input name="name" defaultValue={editing.name} required minLength={2} maxLength={200} /></label>
+          <label>Unit price<input name="price" defaultValue={editing.price} type="number" min="0.01" step="0.01" required /></label>
+          <label>Category<input name="category" defaultValue={editing.category} maxLength={100} /></label>
+          <label>Description<textarea name="description" defaultValue={editing.description} maxLength={2000} /></label>
+          <label>Product status<select name="state" defaultValue={editing.is_active ? "active" : "archived"}>
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
+          </select></label>
+          <div className="of-ws-actions">
+            <button type="submit" className="of-btn of-btn--primary" disabled={pending}>Save product</button>
+            <button type="button" className="of-text-action" onClick={() => setEditingSku(undefined)}>Close</button>
+          </div>
+        </form>
+        <form className="of-form" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          void run(async () => {
+            await duplicateWorkspaceProduct(editing.sku, String(fields.get("sku")).trim());
+            await qc.invalidateQueries();
+            setEditingSku(undefined);
+          }, "Product duplicated. The copy starts unlisted with zero stock.");
+        }}>
+          <label>SKU for copy<input name="sku" required maxLength={50} /></label>
+          <button className="of-btn of-btn--outline" type="submit" disabled={pending}>Duplicate product</button>
+        </form>
+      </div>}
     </section>
 
     <section className="of-ws-panel">

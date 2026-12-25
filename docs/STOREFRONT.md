@@ -8,6 +8,12 @@
 4. Publish the store and share the link `/#/store/<workspace-slug>`. Customers can browse before signing in. They need an OrderFlow account to place orders and check order status.
 5. To pause sales, unpublish the store. Buyers can still view their own previous purchases.
 
+## Maintain the product catalog
+
+In **Manage products**, owners and admins can edit a product's name, category, description, and price. Archive a product to remove it from the storefront and prevent new orders. Existing orders retain their recorded price and reservations. Restoring an archived product makes it eligible for sale internally. List it explicitly to show it on the storefront again.
+
+To reuse a product's details, open **Edit** and enter a new SKU under **SKU for copy**. The copy starts unlisted with zero stock. Use inventory restocking to add stock before listing the copy. Item history and reservations stay with the original SKU.
+
 ## Process a purchase
 
 The order enters the merchant's workspace with a stock reservation for up to 24 hours. Pack the order and arrange delivery with your carrier. In **Storefront settings**, enter the carrier and its tracking reference to record dispatch. The action consumes the reservation and updates the buyer's order history. Orders that expire before dispatch can no longer be dispatched through this flow.

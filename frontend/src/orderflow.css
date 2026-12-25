@@ -47,7 +47,8 @@
 .of-access__fields h1 { font-size:clamp(29px,3.3vw,46px); font-weight:650; letter-spacing:-.058em; line-height:1.05; margin-bottom:24px }
 .of-form { display:grid; gap:14px; margin-bottom:17px }
 .of-form label { display:grid; gap:6px; font-weight:600 }
-.of-form input { min-height:47px; width:100%; border:1px solid var(--border-strong); padding:9px 12px; background:var(--bg-surface); color:var(--text-primary); border-radius:6px }
+.of-form input,.of-form textarea { min-height:47px; width:100%; border:1px solid var(--border-strong); padding:9px 12px; background:var(--bg-surface); color:var(--text-primary); border-radius:6px }
+.of-form textarea { min-height:90px; resize:vertical }
 .of-password { position:relative; display:block }
 .of-password input { padding-right:48px }
 .of-password button { position:absolute; right:5px; top:4px; width:40px; height:39px; display:grid; place-items:center; border-radius:5px; cursor:pointer }

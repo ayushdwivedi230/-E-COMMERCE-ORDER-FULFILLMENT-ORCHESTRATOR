@@ -139,7 +139,12 @@ class InventoryService:
                     return True, [], [], "Reservations already exist for this order."
 
                 # Lock all products in deterministic SKU order to prevent AB/BA deadlocks
-                query = db.query(Product).filter(Product.sku.in_(sorted_skus)).order_by(Product.sku.asc())
+                query = (
+                    db.query(Product)
+                    .filter(Product.sku.in_(sorted_skus))
+                    .order_by(Product.sku.asc())
+                    .populate_existing()
+                )
                 if is_postgres:
                     query = query.with_for_update(nowait=False)
                 products = query.all()
@@ -167,6 +172,7 @@ class InventoryService:
                             update(Product)
                             .where(
                                 Product.id == product.id,
+                                Product.is_active.is_(True),
                                 Product.stock_quantity >= qty,
                             )
                             .values(

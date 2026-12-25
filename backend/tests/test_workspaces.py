@@ -382,6 +382,44 @@ def test_storefront_concurrent_checkouts_cannot_oversell(client_factory):
     assert len(owner.get("/api/storefronts/manage/checkout/orders", headers=scope(workspace)).json()) == 1
 
 
+def test_merchant_can_edit_duplicate_and_archive_without_altering_orders(client_factory):
+    owner = client_factory("catalog-owner@storefront.test")
+    other = client_factory("catalog-outsider@storefront.test")
+    workspace = create(owner, "managed-catalog")
+    other_workspace = create(other, "other-catalog")
+    root = "/api/storefronts/managed-catalog"
+    publish_store(owner, workspace)
+    add_listed_product(owner, workspace, "Original relay")
+    add_listed_product(other, other_workspace, "Other relay")
+    order = other.post(f"{root}/checkout", headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload())
+    assert order.status_code == 201, order.text
+
+    url = "/api/products/SAME-SKU"
+    edit = {"name": "Edited relay", "price": "21.50", "description": "Rated for indoor use", "category": "Electrical"}
+    denied = other.put(url, headers=scope(workspace), json={**edit, "is_active": True})
+    assert denied.status_code == 404
+    result = owner.put(url, headers=scope(workspace), json={**edit, "is_active": True})
+    assert result.status_code == 200, result.text
+    assert result.json()["reserved_quantity"] == 1
+    assert other.get(url, headers=scope(other_workspace)).json()["name"] == "Other relay"
+
+    copied = owner.post(f"{url}/duplicate", headers=scope(workspace), json={"sku": "relay-copy"})
+    assert copied.status_code == 201, copied.text
+    assert copied.json()["sku"] == "RELAY-COPY"
+    assert copied.json()["category"] == "Electrical"
+    assert copied.json()["stock_quantity"] == 0 and not copied.json()["storefront_visible"]
+    assert owner.post(f"{url}/duplicate", headers=scope(workspace), json={"sku": "relay-copy"}).status_code == 409
+
+    archived = owner.put(url, headers=scope(workspace), json={**edit, "is_active": False})
+    assert archived.status_code == 200 and not archived.json()["storefront_visible"]
+    assert other.get(root).json()["products"] == []
+    assert other.get(f"{root}/orders").json()[0]["total"] == "25.00"
+    relist = owner.patch("/api/storefronts/manage/products/SAME-SKU", headers=scope(workspace), json={"visible": True})
+    assert relist.status_code == 409
+    restored = owner.put(url, headers=scope(workspace), json={**edit, "is_active": True})
+    assert restored.status_code == 200 and not restored.json()["storefront_visible"]
+
+
 def test_production_rejects_prepaid_client_authorization(client_factory, monkeypatch):
     account = client_factory("forged-payment@storefront.test")
     workspace = create(account, "guarded-checkout")

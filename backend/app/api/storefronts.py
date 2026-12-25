@@ -149,6 +149,8 @@ def set_visibility(
     product = db.scalar(select(Product).where(Product.sku == sku).with_for_update())
     if product is None:
         raise HTTPException(404, "Product not found.")
+    if payload.visible and not product.is_active:
+        raise HTTPException(409, "Make the product active before listing it.")
     product.storefront_visible = payload.visible
     db.commit()
     return {"visible": payload.visible}

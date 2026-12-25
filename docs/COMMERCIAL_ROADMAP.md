@@ -28,3 +28,9 @@ Merchant setup, explicitly published catalogs, and safe cash-on-delivery order i
 | Verification | `backend/tests/test_workspaces.py` covers visibility, tenant boundaries, payment validation, checkout retries and competing stock requests. `tests/e2e/storefront.spec.ts` covers checkout, merchant dispatch, buyer tracking and mobile layout. |
 
 Phase 1 uses USD and manual COD dispatch. Each merchant sets its own flat shipping fee and merchandise tax rate. The next phase is verified online payment with a provider-side order and payment ledger, reconciliation, and refund handling. Catalog lifecycle, carrier integration, return workflows, channel integrations, platform billing, and worker infrastructure follow the priorities above.
+
+## Catalog maintenance
+
+Merchants can edit product details, archive and restore products, and duplicate descriptions, categories, and prices into a new SKU. Archiving unlists the product. Restoring keeps it unlisted until a merchant publishes it again. Existing orders and stock reservations keep their original SKU and price. Duplicates start with zero stock. This uses existing product columns and requires no further migration.
+
+The changes live in the product and storefront API routes, inventory service, and workspace and catalog screens. PostgreSQL coverage checks cross-workspace authorization, duplicate SKUs, and retained purchase data. The workspace browser journey exercises the same product actions through the UI. Image uploads, variants, bulk import and export, and stock thresholds remain later catalog work.
