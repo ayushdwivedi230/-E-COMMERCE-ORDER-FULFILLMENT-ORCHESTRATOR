@@ -40,6 +40,7 @@ services:
       DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/ecommerce_db
       REDIS_URL: redis://redis:6379/0
       CELERY_TASK_ALWAYS_EAGER: "false"
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-docker-dev-secret-key-min-32-chars-ok}
       LLM_PROVIDER: ${LLM_PROVIDER:-fake}

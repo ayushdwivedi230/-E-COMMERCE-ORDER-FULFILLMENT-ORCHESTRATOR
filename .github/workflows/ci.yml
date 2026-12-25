@@ -216,16 +216,21 @@ jobs:
           node-version: "20"
 
       - name: Start full stack via Docker Compose
+        env:
+          # Parallel browsers share one proxy IP. Middleware limits are tested in the backend suite.
+          RATE_LIMIT_ENABLED: "false"
         run: |
           docker compose up -d --build
           for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8000/ready && curl -fsS http://localhost:5173 > /dev/null; then
+            if curl -fsS http://localhost:8000/ready && curl -fsS http://localhost:5173 > /dev/null && \
+               docker compose exec -T worker celery -A backend.app.worker.celery_app inspect ping --timeout 2; then
               echo "Stack ready"
-              break
+              exit 0
             fi
             sleep 3
           done
-          curl -fsS http://localhost:8000/ready
+          echo "The API, frontend, or Celery worker did not become ready."
+          exit 1
 
       - name: Install Playwright & run E2E suite
         working-directory: tests/e2e
