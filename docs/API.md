@@ -52,6 +52,27 @@ To connect to `/ws/orders`, obtain a short-lived ticket from `POST /api/auth/ws-
 | `GET` | `/metrics` | Prometheus Metrics | Public |
 | `GET` | `/ready` | Readiness Check | Public |
 
+## Merchant storefronts
+
+All routes use the `/api/storefronts` prefix. Browser writes require the usual session request headers. Merchant product and order routes also require `X-OrderFlow-Workspace`.
+
+| Method and path | Access | Operation |
+| --- | --- | --- |
+| `GET /{slug}` | Public | Published storefront and active, listed products |
+| `POST /{slug}/checkout` | Signed-in buyer | Cash-on-delivery checkout. Send `Idempotency-Key`, SKU quantities, expected total, and domestic shipping address |
+| `GET /{slug}/orders` | Signed-in buyer | The buyer's own purchases, including purchases made before the store was unpublished |
+| `GET /manage/workspaces/{workspace_id}` | Workspace owner | Retrieve the private storefront configuration |
+| `PUT /manage/workspaces/{workspace_id}` | Workspace owner | Change publication, branding, delivery, and pricing settings |
+| `PATCH /manage/products/{sku}` | Workspace owner or admin | Change public visibility with `{"visible": true}` or `false` |
+| `GET /manage/checkout/orders` | Workspace owner or admin | List storefront orders in the active workspace |
+| `POST /manage/checkout/orders/{order_id}/dispatch` | Workspace owner or admin | Record `carrier` and `tracking_reference` against an eligible order and consume its stock reservation |
+
+Checkout returns `409` if the quote has changed, stock is insufficient, or the same checkout key is used for a different request. Eligibility and totals are evaluated against current merchant data. A price or availability change requires a new checkout attempt.
+
+### Workspace product management
+
+Workspace owners and admins can use `PUT /api/products/{sku}` with `name`, `price`, `description`, `category`, and `is_active`. The SKU and stock remain tied to the original product. Setting `is_active` to `false` archives and unlists the product. `POST /api/products/{sku}/duplicate` takes a new `sku` and returns an unlisted product with zero stock. A duplicate SKU returns `409`. These actions require an active workspace and the browser session headers.
+
 ## Detailed Operations
 
 ### `GET /api/agents/info`

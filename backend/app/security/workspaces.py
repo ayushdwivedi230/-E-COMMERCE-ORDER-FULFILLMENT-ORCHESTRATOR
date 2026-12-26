@@ -24,6 +24,7 @@ IDENTITY_TABLES = {
     "workspaces",
     "workspace_members",
     "workspace_invitations",
+    "storefront_profiles",
 }
 ROLE_MAP = {"owner": "admin", "admin": "admin", "operator": "operator", "auditor": "fraud_auditor"}
 

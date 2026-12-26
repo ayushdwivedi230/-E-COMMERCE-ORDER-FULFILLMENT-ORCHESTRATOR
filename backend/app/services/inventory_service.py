@@ -107,6 +107,8 @@ class InventoryService:
         order_id: str,
         items: List[OrderItemState],
         reservation_timeout_minutes: Optional[int] = None,
+        *,
+        commit: bool = True,
     ) -> Tuple[bool, List[SubstituteRecommendation], List[BackorderProposal], str]:
         """
         Atomically verify and reserve stock for all items in `order_id` (all-or-nothing).
@@ -137,7 +139,12 @@ class InventoryService:
                     return True, [], [], "Reservations already exist for this order."
 
                 # Lock all products in deterministic SKU order to prevent AB/BA deadlocks
-                query = db.query(Product).filter(Product.sku.in_(sorted_skus)).order_by(Product.sku.asc())
+                query = (
+                    db.query(Product)
+                    .filter(Product.sku.in_(sorted_skus))
+                    .order_by(Product.sku.asc())
+                    .populate_existing()
+                )
                 if is_postgres:
                     query = query.with_for_update(nowait=False)
                 products = query.all()
@@ -165,6 +172,7 @@ class InventoryService:
                             update(Product)
                             .where(
                                 Product.id == product.id,
+                                Product.is_active.is_(True),
                                 Product.stock_quantity >= qty,
                             )
                             .values(
@@ -204,7 +212,8 @@ class InventoryService:
 
                 db.flush()
 
-            db.commit()
+            if commit:
+                db.commit()
             return True, [], [], f"All {len(merged_items)} item(s) verified and atomically reserved."
 
         except _InsufficientStockRaceError:
@@ -280,7 +289,7 @@ class InventoryService:
         return released_count
 
     @staticmethod
-    def commit_reservations(db: Session, order_id: str) -> int:
+    def commit_reservations(db: Session, order_id: str, *, commit: bool = True) -> int:
         """
         Atomically commit active RESERVED holds for `order_id` to COMMITTED on dispatch.
         Raises ReservationConflictError if reservations were already released/expired.
@@ -313,7 +322,8 @@ class InventoryService:
             committed_count = int(upd.rowcount or 0)
             db.flush()
 
-        db.commit()
+        if commit:
+            db.commit()
         return committed_count
 
     @staticmethod

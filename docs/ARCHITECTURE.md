@@ -36,6 +36,22 @@ flowchart LR
 
 ---
 
+### Merchant storefront checkout
+
+```mermaid
+flowchart LR
+    Buyer[Buyer] --> Directory[Published workspace directory]
+    Directory --> Catalog[Public product projection]
+    Buyer --> Checkout[Authenticated checkout]
+    Directory --> Checkout
+    Checkout --> Transaction[Workspace order, buyer purchase and stock reservation]
+    Transaction --> History[Buyer order history]
+    Merchant[Workspace owner or admin] --> Dispatch[Record carrier and tracking reference]
+    Dispatch --> Transaction
+```
+
+The workspace identity database holds publication settings. The workspace schema holds products, orders, and buyer purchase records. The storefront checkout service resolves the tenant by slug. Staff routes authorize the active workspace through membership before opening its schema.
+
 ## 2. Fraud-Hold Rollback Sequence Diagram
 
 ```mermaid

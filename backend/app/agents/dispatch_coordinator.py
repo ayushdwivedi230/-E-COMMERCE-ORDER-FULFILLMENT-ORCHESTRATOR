@@ -9,6 +9,7 @@ from backend.app.agents.tools import (
     select_optimal_carrier,
 )
 from backend.app.schemas.order_state import OrderState
+from backend.app.security.payments import can_dispatch_with_payment
 
 
 class DispatchCoordinator(BaseOrchestratorAgent):
@@ -44,6 +45,11 @@ class DispatchCoordinator(BaseOrchestratorAgent):
 
     def coordinate_dispatch(self, order_state: OrderState, db: Session) -> bool:
         start_time = time.time()
+
+        if not can_dispatch_with_payment(order_state.payment_information):
+            order_state.dispatch_status = "HELD"
+            order_state.hold_reason = "Prepaid dispatch requires verified payment."
+            return False
 
         # Gate check: Prior phases must have passed
         if (

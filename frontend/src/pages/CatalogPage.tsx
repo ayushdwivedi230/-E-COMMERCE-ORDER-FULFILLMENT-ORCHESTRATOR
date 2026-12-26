@@ -45,7 +45,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
   const categories = useMemo(() => {
     const s = new Set<string>();
-    for (const p of products) if (p.category) s.add(p.category);
+    for (const p of products) if (p.is_active && p.category) s.add(p.category);
     return ["ALL", ...Array.from(s).sort()];
   }, [products]);
 
@@ -53,6 +53,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     const q = search.trim().toLowerCase();
     return products
       .filter((p) => {
+        if (!p.is_active) return false;
         if (category !== "ALL" && (p.category || "") !== category) return false;
         if (q && !p.sku.toLowerCase().includes(q) && !p.name.toLowerCase().includes(q)) return false;
         return true;
@@ -84,7 +85,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     {
       key: "category",
       header: "Category",
-      render: (p) => <Badge tone="neutral">{p.category || "Hardware"}</Badge>,
+      render: (p) => p.category ? <Badge tone="neutral">{p.category}</Badge> : null,
     },
     {
       key: "price",
@@ -128,7 +129,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     <div className="space-y-5 animate-page-enter">
       <PageHeader
         title="Product Catalog"
-        description="Hardware catalog synced with live atomic stock availability and substitute recommendations."
+        description="Browse products and check live stock availability."
         actions={
           <div className="flex items-center gap-2">
             <div className="inline-flex rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
@@ -239,7 +240,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                     </div>
                     <div className="flex flex-col items-end gap-1">
                       <StatusBadge status={statusStr} />
-                      <Badge tone="neutral">{p.category || "Hardware"}</Badge>
+                      {p.category && <Badge tone="neutral">{p.category}</Badge>}
                     </div>
                   </div>
                   <div>

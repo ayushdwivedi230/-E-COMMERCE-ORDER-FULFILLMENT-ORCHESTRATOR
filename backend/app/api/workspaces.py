@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api/workspaces", tags=["Workspaces"])
 Identity = Annotated[User, Depends(get_current_user)]
 Database = Annotated[Session, Depends(get_db)]
 AssignableRole = Literal["admin", "operator", "auditor"]
+MAX_OWNED_WORKSPACES = 5
 
 
 class WorkspaceInput(BaseModel):
@@ -87,6 +88,17 @@ def list_workspaces(db: Database, user: Identity) -> list[dict[str, str]]:
 
 @router.post("", status_code=201, dependencies=[Depends(browser_request)])
 def create_workspace(payload: WorkspaceInput, db: Database, user: Identity) -> dict[str, str]:
+    db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    owned = (
+        db.scalar(
+            select(func.count())
+            .select_from(WorkspaceMember)
+            .where(WorkspaceMember.user_id == user.id, WorkspaceMember.role == "owner")
+        )
+        or 0
+    )
+    if owned >= MAX_OWNED_WORKSPACES:
+        raise HTTPException(409, "You have reached the limit for owned workspaces.")
     workspace = Workspace(id=uuid4().hex, **payload.model_dump())
     membership = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner")
     try:

@@ -1,3 +1,4 @@
+import type { StorefrontCatalog, StorefrontCheckout, StorefrontProfile, StorefrontPurchase } from "../types/storefront";
 import type { CompanyWorkspace, WorkspaceInput, WorkspaceInvitation, WorkspaceMember, WorkspaceRole } from "../types/workspaces";
 import type {
   AgentsTelemetryResponse,
@@ -772,10 +773,20 @@ export const removeCompanyMember = (id: string, member: string) =>
 export const revokeCompanyInvitation = (id: string, invitation: string) =>
   workspaceRequest<void>(`/${id}/invitations/${invitation}`, "DELETE");
 
-export async function createWorkspaceProduct(data: { sku: string; name: string; price: string; stock_quantity: number }) {
+type ProductDetails = { name: string; price: string; description: string; category: string };
+
+export async function createWorkspaceProduct(data: ProductDetails & { sku: string; stock_quantity: number }) {
   await apiRequest(`${API_BASE}/products`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
+}
+
+export async function editWorkspaceProduct(sku: string, data: ProductDetails & { is_active: boolean }) {
+  await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}`, storefrontWrite("PUT", data, true));
+}
+
+export async function duplicateWorkspaceProduct(sku: string, newSku: string) {
+  await apiRequest(`${API_BASE}/products/${encodeURIComponent(sku)}/duplicate`, storefrontWrite("POST", { sku: newSku }, true));
 }
 
 export async function createWorkspaceCustomer(data: { name: string; email: string; address: string }) {
@@ -783,3 +794,35 @@ export async function createWorkspaceCustomer(data: { name: string; email: strin
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
   });
 }
+
+async function storefrontRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await apiRequest(`${API_BASE}/storefronts${path}`, options);
+  return response.json();
+}
+
+function storefrontWrite(method: string, value: unknown, workspaceScoped: boolean, extra?: Record<string, string>): RequestOptions {
+  return {
+    method, workspaceScoped, headers: { ...SESSION_HEADERS, "Content-Type": "application/json", ...extra },
+    body: JSON.stringify(value),
+  };
+}
+
+export const fetchStorefront = (slug: string, signal?: AbortSignal) =>
+  storefrontRequest<StorefrontCatalog>(`/${encodeURIComponent(slug)}`, { auth: false, signal });
+export const placeStorefrontOrder = (slug: string, value: StorefrontCheckout, key: string) =>
+  storefrontRequest<StorefrontPurchase>(`/${encodeURIComponent(slug)}/checkout`,
+    storefrontWrite("POST", value, false, { "Idempotency-Key": key }));
+export const fetchMyStorefrontOrders = (slug: string, signal?: AbortSignal) =>
+  storefrontRequest<StorefrontPurchase[]>(`/${encodeURIComponent(slug)}/orders`, { workspaceScoped: false, signal });
+export const fetchStorefrontProfile = (id: string, signal?: AbortSignal) =>
+  storefrontRequest<StorefrontProfile | null>(`/manage/workspaces/${encodeURIComponent(id)}`, { workspaceScoped: false, signal });
+export const saveStorefrontProfile = (id: string, value: StorefrontProfile) =>
+  storefrontRequest<StorefrontProfile>(`/manage/workspaces/${encodeURIComponent(id)}`, storefrontWrite("PUT", value, false));
+export const updateStorefrontVisibility = (sku: string, visible: boolean) =>
+  storefrontRequest<{ visible: boolean }>(`/manage/products/${encodeURIComponent(sku)}`,
+    storefrontWrite("PATCH", { visible }, true));
+export const fetchMerchantOrders = (signal?: AbortSignal) =>
+  storefrontRequest<StorefrontPurchase[]>("/manage/checkout/orders", { signal });
+export const dispatchMerchantOrder = (orderId: string, carrier: string, tracking_reference: string) =>
+  storefrontRequest<StorefrontPurchase>(`/manage/checkout/orders/${encodeURIComponent(orderId)}/dispatch`,
+    storefrontWrite("POST", { carrier, tracking_reference }, true));

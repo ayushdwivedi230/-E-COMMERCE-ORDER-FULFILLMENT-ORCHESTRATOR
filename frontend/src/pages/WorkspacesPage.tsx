@@ -6,6 +6,7 @@ import {
   inviteCompanyMember, joinCompanyWorkspace, listCompanyInvitations, listCompanyMembers,
   removeCompanyMember, revokeCompanyInvitation, updateCompanyWorkspace,
 } from "../api";
+import { StorefrontSettings } from "./StorefrontSettings";
 import { OrderFlowLogo } from "../components/layout/OrderFlowLogo";
 import type { CompanyWorkspace, WorkspaceInput, WorkspaceRole } from "../types/workspaces";
 
@@ -208,7 +209,8 @@ export default function WorkspacesPage({
     {selected && (selected.role === "owner" || selected.role === "admin") && <div className="of-ws-grid">
       <Panel title="Add a product">
         <form className="of-form" onSubmit={(event) => submit(event, async (data, form) => {
-          await createWorkspaceProduct({ name: data.name, sku: data.sku, price: data.price, stock_quantity: Number(data.stock) });
+          await createWorkspaceProduct({ name: data.name, sku: data.sku, price: data.price, stock_quantity: Number(data.stock),
+            category: data.category, description: data.description });
           await qc.invalidateQueries();
           form.reset();
           setMessage("Product added to this workspace.");
@@ -216,6 +218,8 @@ export default function WorkspacesPage({
           <label>Product name<input name="name" required minLength={2} maxLength={200} /></label>
           <label>SKU<input name="sku" required maxLength={50} /></label>
           <label>Unit price<input name="price" type="number" min="0.01" step="0.01" required /></label>
+          <label>Category<input name="category" maxLength={100} /></label>
+          <label>Description<textarea name="description" maxLength={2000} /></label>
           <label>Starting stock<input name="stock" type="number" min="0" max="1000000" required /></label>
           <button className="of-btn of-btn--primary" disabled={pending} type="submit">Add product</button>
         </form>
@@ -234,5 +238,6 @@ export default function WorkspacesPage({
         </form>
       </Panel>
     </div>}
+  {selected && (selected.role === "owner" || selected.role === "admin") && <StorefrontSettings workspace={selected} />}
   </main>;
 }

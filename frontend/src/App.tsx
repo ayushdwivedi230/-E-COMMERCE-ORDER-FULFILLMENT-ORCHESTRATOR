@@ -34,6 +34,7 @@ import {
   type NavPage,
 } from "./utils/rbac";
 
+const StorefrontPage = lazy(() => import("./pages/StorefrontPage"));
 const WorkspacesPage = lazy(() => import("./pages/WorkspacesPage"));
 
 const DashboardPage = lazy(() =>
@@ -364,6 +365,13 @@ function AppContent() {
     locationHash === "#/sign-in/customer" ? "customer" : null;
   function openPortal(next: Portal) {
     window.location.hash = `#/sign-in/${next}`;
+  }
+
+  const storefrontSlug = locationHash.match(/^#\/store\/([a-z0-9]+(?:-[a-z0-9]+)*)$/)?.[1];
+  if (storefrontSlug) {
+    return <Suspense fallback={<Skeleton className="h-72" />}>
+      <StorefrontPage key={storefrontSlug} slug={storefrontSlug} identity={identity?.email} />
+    </Suspense>;
   }
 
   if (!session && !accountLink && portal) {

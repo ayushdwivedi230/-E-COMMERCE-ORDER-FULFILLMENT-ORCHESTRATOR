@@ -25,6 +25,7 @@ from backend.app.api.fraud_review import router as fraud_review_router
 from backend.app.api.operations import router as operations_router
 from backend.app.api.orders import router as orders_router
 from backend.app.api.products import router as products_router
+from backend.app.api.storefronts import router as storefronts_router
 from backend.app.api.websocket import router as websocket_router
 from backend.app.api.workspaces import router as workspaces_router
 from backend.app.config import settings
@@ -125,6 +126,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(workspaces_router)
+app.include_router(storefronts_router)
 app.include_router(fraud_review_router)
 app.include_router(orders_router)
 app.include_router(products_router)
