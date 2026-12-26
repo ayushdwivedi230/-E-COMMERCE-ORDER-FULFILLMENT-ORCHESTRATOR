@@ -21,7 +21,7 @@ class ProcessOrderRequest(BaseModel):
     shipping_address: AddressState
     payment_information: PaymentState
     coupon_code: Optional[str] = None
-    simulate_recent_failed_attempts: Optional[int] = 0
+    simulate_recent_failed_attempts: Optional[int] = Field(default=0, ge=0, le=100)
 
 
 class CustomerOrderSummary(BaseModel):

@@ -114,7 +114,7 @@ def _execute_order_submission(
         final_state = orchestrator.process_order_pipeline(
             order_state=order_state,
             db=db,
-            simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
+            simulated_failed_attempts=(request.simulate_recent_failed_attempts or 0) if settings.is_demo_enabled else 0,
             idempotency_key=normalized_key,
         )
         persisted_order_exists = db.query(Order.id).filter(Order.id == final_state.order_id).first() is not None
@@ -228,7 +228,7 @@ def create_order(
         scope = {"workspace_id": db.info["workspace_id"]} if "workspace_id" in db.info else {}
         process_order_async_task.delay(
             order_id=accepted["order_id"],
-            simulated_failed_attempts=request.simulate_recent_failed_attempts or 0,
+            simulated_failed_attempts=(request.simulate_recent_failed_attempts or 0) if settings.is_demo_enabled else 0,
             correlation_id=accepted.get("correlation_id"),
             **scope,
         )

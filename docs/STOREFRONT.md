@@ -16,7 +16,7 @@ To reuse a product's details, open **Edit** and enter a new SKU under **SKU for 
 
 ## Process a purchase
 
-The order enters the merchant's workspace with a stock reservation for up to 24 hours. Pack the order and arrange delivery with your carrier. In **Storefront settings**, enter the carrier and its tracking reference to record dispatch. The action consumes the reservation and updates the buyer's order history. Orders that expire before dispatch can no longer be dispatched through this flow.
+The order enters the merchant's workspace with a stock reservation for up to one hour. Each buyer can have two open storefront reservations at a time, and a storefront can have 25. Pack the order and arrange delivery with your carrier. In **Storefront settings**, enter the carrier and its tracking reference to record dispatch. The action consumes the reservation and updates the buyer's order history. Orders that expire before dispatch can no longer be dispatched through this flow.
 
 The storefront supports domestic delivery to the United States or India and displays USD. Its pricing uses the configured flat shipping fee and tax percentage on merchandise. Payment is due on delivery. The merchant arranges collection and handles any adjustments. Automated tax compliance, online payment, carrier booking, tracking synchronization, and returns are outside this phase.
 

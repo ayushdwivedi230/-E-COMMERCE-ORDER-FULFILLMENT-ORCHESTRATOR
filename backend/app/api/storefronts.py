@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -35,7 +35,9 @@ router = APIRouter(prefix="/api/storefronts", tags=["Storefronts"])
 Money = Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)]
 TextLine = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 Sku = Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=50)]
-CHECKOUT_HOLD_MINUTES = 60 * 24
+CHECKOUT_HOLD_MINUTES = 60
+MAX_OPEN_BUYER_ORDERS = 2
+MAX_OPEN_STOREFRONT_ORDERS = 25
 
 
 class ProfileInput(BaseModel):
@@ -228,11 +230,28 @@ def checkout(
     # Use one pool connection at a time. A request already in progress uses its merchant settings snapshot.
     identity.rollback()
     with workspace_session(identity, workspace_id) as db:
+        # Serialize quota checks and reservation writes across checkout instances for this workspace.
+        db.execute(select(func.pg_advisory_xact_lock(8701, func.hashtext(workspace_id))))
         replay = replay_purchase(db, buyer_id, idempotency_key, digest)
         if replay:
             return replay
         if not quote.published:
             raise HTTPException(404, "Storefront not found.")
+        active_holds = (
+            select(InventoryReservation.id)
+            .where(
+                InventoryReservation.order_id == StorefrontPurchase.order_id,
+                InventoryReservation.status == "RESERVED",
+                InventoryReservation.expires_at > utc_now(),
+            )
+            .exists()
+        )
+        pending = select(func.count()).select_from(StorefrontPurchase).where(active_holds)
+        buyer_count = db.scalar(pending.where(StorefrontPurchase.buyer_id == buyer_id)) or 0
+        if buyer_count >= MAX_OPEN_BUYER_ORDERS:
+            raise HTTPException(409, "You have reached this store's limit for orders awaiting dispatch.")
+        if (db.scalar(pending) or 0) >= MAX_OPEN_STOREFRONT_ORDERS:
+            raise HTTPException(503, "This store is processing its current orders. Try again later.")
         quantities = checkout_quantity(payload)
         if payload.country != quote.country:
             raise HTTPException(422, "The merchant only accepts deliveries in its configured country.")

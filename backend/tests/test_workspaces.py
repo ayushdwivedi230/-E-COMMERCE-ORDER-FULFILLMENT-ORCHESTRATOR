@@ -382,6 +382,40 @@ def test_storefront_concurrent_checkouts_cannot_oversell(client_factory):
     assert len(owner.get("/api/storefronts/manage/checkout/orders", headers=scope(workspace)).json()) == 1
 
 
+def test_storefront_limits_open_reservations(client_factory, monkeypatch):
+    from backend.app.api import storefronts
+
+    monkeypatch.setattr(storefronts, "MAX_OPEN_STOREFRONT_ORDERS", 2)
+    owner = client_factory("quota-owner@storefront.test")
+    buyer = client_factory("quota-buyer@storefront.test")
+    other = client_factory("quota-other@storefront.test")
+    workspace = create(owner, "quota-store")
+    publish_store(owner, workspace)
+    add_listed_product(owner, workspace, "Quota product", stock=4)
+    path = "/api/storefronts/quota-store/checkout"
+    first_key = uuid4().hex
+    first = buyer.post(path, headers={"Idempotency-Key": first_key}, json=checkout_payload())
+    assert first.status_code == 201, first.text
+    assert buyer.post(path, headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload()).status_code == 201
+    assert buyer.post(path, headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload()).status_code == 409
+    assert other.post(path, headers={"Idempotency-Key": uuid4().hex}, json=checkout_payload()).status_code == 503
+    replay = buyer.post(path, headers={"Idempotency-Key": first_key}, json=checkout_payload())
+    assert replay.status_code == 201 and replay.json()["order_id"] == first.json()["order_id"]
+    stock = owner.get("/api/products/SAME-SKU", headers=scope(workspace)).json()
+    assert stock["stock_quantity"] == 2
+
+
+def test_workspace_provisioning_respects_owner_quota(client_factory, monkeypatch):
+    from backend.app.api import workspaces
+
+    monkeypatch.setattr(workspaces, "MAX_OWNED_WORKSPACES", 1)
+    owner = client_factory("workspace-quota@storefront.test")
+    create(owner, "quota-first")
+    result = owner.post("/api/workspaces", json={"name": "Second", "slug": "quota-second", "industry": "Retail"})
+    assert result.status_code == 409
+    assert [workspace["slug"] for workspace in owner.get("/api/workspaces").json()] == ["quota-first"]
+
+
 def test_merchant_can_edit_duplicate_and_archive_without_altering_orders(client_factory):
     owner = client_factory("catalog-owner@storefront.test")
     other = client_factory("catalog-outsider@storefront.test")
